@@ -1,0 +1,103 @@
+package tw.particledrone;
+
+import javax.imageio.ImageIO;
+import java.awt.*;
+import java.awt.image.BufferedImage;
+import java.io.*;
+import java.net.URI;
+import java.net.http.*;
+import java.nio.file.Path;
+import java.time.Duration;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CompletionException;
+
+/** 把文字 / 圖片轉成「一堆有顏色的點」。 */
+public final class Bitmaps {
+    public record Px(int x, int y, int rgb) {}
+    public record Bitmap(int w, int h, List<Px> px) {}
+
+    static final int MAX_IMG = 56;      // 圖片最長邊（像素 = 粒子數，越大越吃效能）
+    static final int MAX_TEXT_W = 160;
+
+    /** 文字：用 | 換行。 */
+    public static Bitmap fromText(String text, int rgb) {
+        String[] lines = text.split("\\|");
+        Font font = new Font(Font.DIALOG, Font.BOLD, 16); // Dialog 會自動 fallback 到系統 CJK 字型
+        BufferedImage probe = new BufferedImage(1, 1, BufferedImage.TYPE_INT_ARGB);
+        Graphics2D g = probe.createGraphics();
+        g.setFont(font);
+        FontMetrics fm = g.getFontMetrics();
+        int w = 1;
+        for (String l : lines) w = Math.max(w, fm.stringWidth(l));
+        int lh = fm.getHeight();
+        int h = Math.max(1, lh * lines.length);
+        int asc = fm.getAscent();
+        g.dispose();
+        w = Math.min(w + 2, MAX_TEXT_W);
+
+        BufferedImage img = new BufferedImage(w, h, BufferedImage.TYPE_INT_ARGB);
+        g = img.createGraphics();
+        g.setFont(font);
+        g.setRenderingHint(RenderingHints.KEY_TEXT_ANTIALIASING, RenderingHints.VALUE_TEXT_ANTIALIAS_OFF);
+        g.setColor(Color.WHITE);
+        for (int i = 0; i < lines.length; i++) g.drawString(lines[i], 1, i * lh + asc);
+        g.dispose();
+        return fromImage(img, rgb);
+    }
+
+    /** 從 config/particledrone/images/ 或 http(s) 網址載入圖片（非同步）。 */
+    public static CompletableFuture<Bitmap> loadImage(String src) {
+        return CompletableFuture.supplyAsync(() -> {
+            try {
+                BufferedImage img;
+                if (src.startsWith("http://") || src.startsWith("https://")) {
+                    HttpClient cl = HttpClient.newBuilder()
+                            .followRedirects(HttpClient.Redirect.NORMAL)
+                            .connectTimeout(Duration.ofSeconds(8)).build();
+                    HttpRequest rq = HttpRequest.newBuilder(URI.create(src))
+                            .timeout(Duration.ofSeconds(15)).build();
+                    HttpResponse<InputStream> r = cl.send(rq, HttpResponse.BodyHandlers.ofInputStream());
+                    try (InputStream in = r.body()) {
+                        byte[] b = in.readNBytes(8 * 1024 * 1024);
+                        img = ImageIO.read(new ByteArrayInputStream(b));
+                    }
+                } else {
+                    Path base = ParticleDroneMod.IMAGE_DIR.toAbsolutePath().normalize();
+                    Path p = base.resolve(src).normalize();
+                    if (!p.startsWith(base)) throw new IOException("路徑不合法");
+                    img = ImageIO.read(p.toFile());
+                }
+                if (img == null) throw new IOException("不支援的圖片格式（請用 png/jpg/gif）");
+                return fromImage(scale(img), null);
+            } catch (Exception e) {
+                throw new CompletionException(e);
+            }
+        });
+    }
+
+    private static BufferedImage scale(BufferedImage src) {
+        double r = Math.min(1.0, (double) MAX_IMG / Math.max(src.getWidth(), src.getHeight()));
+        int w = Math.max(1, (int) Math.round(src.getWidth() * r));
+        int h = Math.max(1, (int) Math.round(src.getHeight() * r));
+        BufferedImage out = new BufferedImage(w, h, BufferedImage.TYPE_INT_ARGB);
+        Graphics2D g = out.createGraphics();
+        g.setRenderingHint(RenderingHints.KEY_INTERPOLATION, RenderingHints.VALUE_INTERPOLATION_BICUBIC);
+        g.drawImage(src, 0, 0, w, h, null);
+        g.dispose();
+        return out;
+    }
+
+    private static Bitmap fromImage(BufferedImage img, Integer override) {
+        List<Px> list = new ArrayList<>();
+        for (int y = 0; y < img.getHeight(); y++) {
+            for (int x = 0; x < img.getWidth(); x++) {
+                int argb = img.getRGB(x, y);
+                if (((argb >>> 24) & 0xFF) < 128) continue;
+                list.add(new Px(x, y, override != null ? override : (argb & 0xFFFFFF)));
+            }
+        }
+        return new Bitmap(img.getWidth(), img.getHeight(), list);
+    }
+}

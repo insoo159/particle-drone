@@ -1,0 +1,15 @@
+{
+  "schemaVersion": 1,
+  "id": "particledrone",
+  "version": "${version}",
+  "name": "Particle Drone",
+  "description": "用粒子組成的無人機，可以寫字、顯示圖片。",
+  "environment": "*",
+  "entrypoints": { "main": ["tw.particledrone.ParticleDroneMod"] },
+  "depends": {
+    "fabricloader": ">=0.17.0",
+    "minecraft": "~1.21.11",
+    "java": ">=21",
+    "fabric-api": "*"
+  }
+}
