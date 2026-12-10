@@ -1,5 +1,6 @@
 package tw.particledrone;
 
+import com.mojang.brigadier.arguments.BoolArgumentType;
 import com.mojang.brigadier.arguments.FloatArgumentType;
 import com.mojang.brigadier.arguments.StringArgumentType;
 import com.mojang.brigadier.context.CommandContext;
@@ -7,6 +8,7 @@ import com.mojang.brigadier.exceptions.CommandSyntaxException;
 import com.mojang.brigadier.exceptions.SimpleCommandExceptionType;
 import net.fabricmc.api.ModInitializer;
 import net.fabricmc.fabric.api.command.v2.CommandRegistrationCallback;
+import net.fabricmc.fabric.api.event.lifecycle.v1.ServerLifecycleEvents;
 import net.fabricmc.fabric.api.event.lifecycle.v1.ServerTickEvents;
 import net.fabricmc.fabric.api.networking.v1.ServerPlayConnectionEvents;
 import net.fabricmc.loader.api.FabricLoader;
@@ -16,6 +18,7 @@ import net.minecraft.commands.arguments.coordinates.Vec3Argument;
 import net.minecraft.network.chat.Component;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ServerPlayer;
+import net.minecraft.world.phys.Vec3;
 
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -33,17 +36,55 @@ public class ParticleDroneMod implements ModInitializer {
         try { Files.createDirectories(IMAGE_DIR); } catch (Exception ignored) {}
 
         ServerTickEvents.END_SERVER_TICK.register(server -> DRONES.values().forEach(d -> d.tick(server)));
-        ServerPlayConnectionEvents.DISCONNECT.register((handler, server) -> DRONES.remove(handler.getPlayer().getUUID()));
+        ServerPlayConnectionEvents.DISCONNECT.register((handler, server) -> {
+            Drone d = DRONES.remove(handler.getPlayer().getUUID());
+            if (d != null) d.clearLights(server);
+        });
+        ServerLifecycleEvents.SERVER_STOPPING.register(server -> {
+            DRONES.values().forEach(d -> d.clearLights(server));
+            DRONES.clear();
+        });
 
         CommandRegistrationCallback.EVENT.register((dispatcher, registryAccess, environment) ->
             dispatcher.register(Commands.literal("drone")
+                .then(Commands.literal("launch")
+                    .executes(c -> {
+                        ServerPlayer p = c.getSource().getPlayerOrException();
+                        double yaw = Math.toRadians(p.getYRot());
+                        return launch(c, new Vec3(p.getX() - Math.sin(yaw) * 30, p.getY() + 45, p.getZ() + Math.cos(yaw) * 30));
+                    })
+                    .then(Commands.argument("pos", Vec3Argument.vec3())
+                        .executes(c -> launch(c, Vec3Argument.getVec3(c, "pos")))))
+                .then(Commands.literal("light").then(Commands.argument("on", BoolArgumentType.bool())
+                    .executes(c -> {
+                        Drone d = drone(c);
+                        d.useLight = BoolArgumentType.getBool(c, "on");
+                        if (!d.useLight) d.clearLights(c.getSource().getServer());
+                        return ok(c, d.useLight ? "夜間補光：開" : "夜間補光：關");
+                    })))
+                .then(Commands.literal("strobe").then(Commands.argument("on", BoolArgumentType.bool())
+                    .executes(c -> {
+                        Drone d = drone(c);
+                        d.strobe = BoolArgumentType.getBool(c, "on");
+                        return ok(c, d.strobe ? "閃光燈：開（每 10~20 秒雙閃）" : "閃光燈：關");
+                    })))
+                .then(Commands.literal("yaw")
+                    .then(Commands.literal("auto").executes(c -> {
+                        drone(c).fixedYaw = null;
+                        return ok(c, "螢幕自動面向你");
+                    }))
+                    .then(Commands.argument("deg", FloatArgumentType.floatArg(-360f, 360f)).executes(c -> {
+                        drone(c).fixedYaw = (double) FloatArgumentType.getFloat(c, "deg");
+                        return ok(c, "螢幕朝向已固定（0=南 90=西 180=北 -90=東）");
+                    })))
                 .then(Commands.literal("spawn").executes(c -> {
                     ServerPlayer p = c.getSource().getPlayerOrException();
                     DRONES.put(p.getUUID(), new Drone(p));
                     return ok(c, "無人機起飛！");
                 }))
                 .then(Commands.literal("remove").executes(c -> {
-                    DRONES.remove(c.getSource().getPlayerOrException().getUUID());
+                    Drone old = DRONES.remove(c.getSource().getPlayerOrException().getUUID());
+                    if (old != null) old.clearLights(c.getSource().getServer());
                     return ok(c, "無人機已收回");
                 }))
                 .then(Commands.literal("follow").executes(c -> {
@@ -97,7 +138,7 @@ public class ParticleDroneMod implements ModInitializer {
                         }));
                         return 1;
                     })))
-                .then(Commands.literal("scale").then(Commands.argument("size", FloatArgumentType.floatArg(0.02f, 0.3f))
+                .then(Commands.literal("scale").then(Commands.argument("size", FloatArgumentType.floatArg(0.02f, 1.0f))
                     .executes(c -> {
                         drone(c).pixel = FloatArgumentType.getFloat(c, "size");
                         return ok(c, "像素間距已設定");
@@ -107,6 +148,16 @@ public class ParticleDroneMod implements ModInitializer {
                     return ok(c, "螢幕已清除");
                 }))
             ));
+    }
+
+
+    private static int launch(CommandContext<CommandSourceStack> c, Vec3 target) throws CommandSyntaxException {
+        ServerPlayer p = c.getSource().getPlayerOrException();
+        Drone old = DRONES.remove(p.getUUID());
+        Drone d = Drone.launch(p, target);
+        if (old != null) { old.clearLights(c.getSource().getServer()); d.copySettingsFrom(old); }
+        DRONES.put(p.getUUID(), d);
+        return ok(c, String.format("準備起飛 → (%.0f, %.0f, %.0f)", target.x, target.y, target.z));
     }
 
     private static Drone drone(CommandContext<CommandSourceStack> c) throws CommandSyntaxException {
