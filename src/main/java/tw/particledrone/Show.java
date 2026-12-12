@@ -29,6 +29,12 @@ public final class Show {
         return p != null ? p.getUUID() : CMD_KEY;
     }
 
+    /** 找出這個指令要控制哪一場：先找自己的，沒有就用「座標表演 / 指令方塊表演」。 */
+    public static Show lookup(CommandSourceStack src) {
+        Show s = SHOWS.get(keyFor(src));
+        return s != null ? s : SHOWS.get(CMD_KEY);
+    }
+
     enum Phase { SPINUP, FLY, LAND }
 
     static final class Unit {
@@ -52,6 +58,8 @@ public final class Show {
     final List<Unit> units = new ArrayList<>();
     final Random rng = new Random();
     final Vec3 base;
+    final Vec3 origin;          // 用來決定「自動面向」的觀眾位置
+    boolean faceFixed;          // true = 正面方向由 yaw 指定，不跟著玩家
     Vec3 center;
     double faceX, faceZ;
     double size = 14;           // 隊形半徑（格）
@@ -71,19 +79,37 @@ public final class Show {
     final Set<BlockPos> lights = new HashSet<>();
 
     public Show(UUID key, ServerLevel level, Vec3 origin, double yawDeg, int count, Vec3 centerOrNull) {
+        this(key, level, origin, yawDeg, count, centerOrNull, null, null);
+    }
+
+    /**
+     * padOrNull：起飛點座標（null = 依 origin 往前 4 格）。
+     * faceYawOrNull：隊形正面朝向（Minecraft yaw：0=南 90=西 180=北 -90=東），null = 自動面向 origin。
+     */
+    public Show(UUID key, ServerLevel level, Vec3 origin, double yawDeg, int count,
+                Vec3 centerOrNull, Vec3 padOrNull, Double faceYawOrNull) {
         this.key = key;
+        this.origin = origin;
         dim = level.dimension();
         size = Math.max(14, Math.sqrt(count));   // 台數越多，隊形越大
-        double yaw = Math.toRadians(yawDeg);
-        double fx = -Math.sin(yaw), fz = Math.cos(yaw);
-        double rx = -Math.cos(yaw), rz = -Math.sin(yaw);
-        base = new Vec3(origin.x + fx * 4, origin.y + 0.3, origin.z + fz * 4);
+        fsize = size;
+        double gy = Math.toRadians(faceYawOrNull != null ? faceYawOrNull : yawDeg);
+        double fx = -Math.sin(gy), fz = Math.cos(gy);
+        double rx = -Math.cos(gy), rz = -Math.sin(gy);
+        base = padOrNull != null ? new Vec3(padOrNull.x, padOrNull.y + 0.1, padOrNull.z)
+                                 : new Vec3(origin.x + fx * 4, origin.y + 0.3, origin.z + fz * 4);
         center = centerOrNull != null ? centerOrNull
                 : new Vec3(origin.x + fx * (30 + size), origin.y + 20 + size, origin.z + fz * (30 + size));
 
-        double dx = origin.x - center.x, dz = origin.z - center.z;
-        double len = Math.hypot(dx, dz);
-        if (len < 1) { faceX = 0; faceZ = 1; } else { faceX = dx / len; faceZ = dz / len; }
+        if (faceYawOrNull != null) {
+            faceFixed = true;
+            faceX = fx;
+            faceZ = fz;
+        } else {
+            double dx = origin.x - center.x, dz = origin.z - center.z;
+            double len = Math.hypot(dx, dz);
+            if (len < 1) { faceX = 0; faceZ = 1; } else { faceX = dx / len; faceZ = dz / len; }
+        }
 
         int layers = Math.max(1, Math.min(10, (int) Math.ceil(count / 600.0)));
         int perLayer = (int) Math.ceil(count / (double) layers);
@@ -99,6 +125,22 @@ public final class Show {
             units.add(u);
         }
         current = Shapes.circle(count);
+    }
+
+    /** yawDeg = null → 自動面向起點；否則固定正面朝向。 */
+    public void setFacing(Double yawDeg) {
+        if (yawDeg != null) {
+            double y = Math.toRadians(yawDeg);
+            faceX = -Math.sin(y);
+            faceZ = Math.cos(y);
+            faceFixed = true;
+        } else {
+            faceFixed = false;
+            double dx = origin.x - center.x, dz = origin.z - center.z;
+            double len = Math.hypot(dx, dz);
+            if (len < 1) { faceX = 0; faceZ = 1; } else { faceX = dx / len; faceZ = dz / len; }
+        }
+        if (phase == Phase.FLY) applyFormation(current, false);
     }
 
     // ---------- 指令用 ----------

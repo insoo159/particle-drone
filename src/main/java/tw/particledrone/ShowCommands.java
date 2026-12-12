@@ -20,7 +20,7 @@ public final class ShowCommands {
     private ShowCommands() {}
 
     private static Show show(CommandContext<CommandSourceStack> c) throws CommandSyntaxException {
-        Show s = Show.SHOWS.get(Show.keyFor(c.getSource()));
+        Show s = Show.lookup(c.getSource());
         if (s == null)
             throw new SimpleCommandExceptionType(Component.literal("還沒有表演，先用 /drone show start <數量>")).create();
         return s;
@@ -50,6 +50,22 @@ public final class ShowCommands {
         return ok(c, "開秀！" + count + " 台，自動表演中");
     }
 
+    /** 直接指定座標與朝向開秀，不需要玩家；全域一場（用 CMD_KEY）。 */
+    private static int at(CommandContext<CommandSourceStack> c, boolean demo, String text) throws CommandSyntaxException {
+        CommandSourceStack src = c.getSource();
+        Vec3 pad = Vec3Argument.getVec3(c, "pad");
+        Vec3 center = Vec3Argument.getVec3(c, "center");
+        double yaw = FloatArgumentType.getFloat(c, "yaw");
+        int count = IntegerArgumentType.getInteger(c, "count");
+        Show old = Show.SHOWS.remove(Show.CMD_KEY);
+        if (old != null) old.clearLights(src.getServer());
+        Show s = new Show(Show.CMD_KEY, src.getLevel(), pad, 0, count, center, pad, yaw);
+        Show.SHOWS.put(Show.CMD_KEY, s);
+        if (demo) s.startDemo(text);
+        return ok(c, String.format("座標表演：%d 台，起飛點 (%.0f, %.0f, %.0f) → 中心 (%.0f, %.0f, %.0f)，正面朝向 yaw %.0f",
+                count, pad.x, pad.y, pad.z, center.x, center.y, center.z, yaw));
+    }
+
     private static int demo(CommandContext<CommandSourceStack> c, String text) throws CommandSyntaxException {
         show(c).startDemo(text);
         return ok(c, "自動表演開始（每個隊形約 12 秒，循環播放）");
@@ -63,6 +79,28 @@ public final class ShowCommands {
                 return ok(c, "隊形：" + name);
             }));
 
+        var demoNode = Commands.literal("demo")
+            .executes(c -> at(c, true, null))
+            .then(Commands.argument("text", StringArgumentType.greedyString())
+                .executes(c -> at(c, true, StringArgumentType.getString(c, "text"))));
+        var countNode = Commands.argument("count", IntegerArgumentType.integer(4, 10000))
+            .executes(c -> at(c, false, null))
+            .then(demoNode);
+        var atNode = Commands.literal("at")
+            .then(Commands.argument("pad", Vec3Argument.vec3())
+                .then(Commands.argument("center", Vec3Argument.vec3())
+                    .then(Commands.argument("yaw", FloatArgumentType.floatArg(-360f, 360f))
+                        .then(countNode))));
+        var facingNode = Commands.literal("facing")
+            .then(Commands.literal("auto").executes(c -> {
+                show(c).setFacing(null);
+                return ok(c, "隊形自動面向起點");
+            }))
+            .then(Commands.argument("yaw", FloatArgumentType.floatArg(-360f, 360f)).executes(c -> {
+                show(c).setFacing((double) FloatArgumentType.getFloat(c, "yaw"));
+                return ok(c, "隊形正面朝向已固定");
+            }));
+
         return Commands.literal("show")
             .then(Commands.literal("start")
                 .then(Commands.argument("count", IntegerArgumentType.integer(4, 10000))
@@ -74,6 +112,8 @@ public final class ShowCommands {
                     .executes(c -> go(c, IntegerArgumentType.getInteger(c, "count"), null))
                     .then(Commands.argument("text", StringArgumentType.greedyString())
                         .executes(c -> go(c, IntegerArgumentType.getInteger(c, "count"), StringArgumentType.getString(c, "text"))))))
+            .then(atNode)
+            .then(facingNode)
             .then(shape)
             .then(Commands.literal("text").then(Commands.argument("text", StringArgumentType.greedyString())
                 .executes(c -> {
