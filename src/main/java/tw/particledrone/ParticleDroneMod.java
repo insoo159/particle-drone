@@ -2,6 +2,7 @@ package tw.particledrone;
 
 import com.mojang.brigadier.arguments.BoolArgumentType;
 import com.mojang.brigadier.arguments.FloatArgumentType;
+import com.mojang.brigadier.arguments.IntegerArgumentType;
 import com.mojang.brigadier.arguments.StringArgumentType;
 import com.mojang.brigadier.context.CommandContext;
 import com.mojang.brigadier.exceptions.CommandSyntaxException;
@@ -35,18 +36,27 @@ public class ParticleDroneMod implements ModInitializer {
         IMAGE_DIR = FabricLoader.getInstance().getConfigDir().resolve("particledrone/images");
         try { Files.createDirectories(IMAGE_DIR); } catch (Exception ignored) {}
 
-        ServerTickEvents.END_SERVER_TICK.register(server -> DRONES.values().forEach(d -> d.tick(server)));
+        ServerTickEvents.END_SERVER_TICK.register(server -> {
+            DRONES.values().forEach(d -> d.tick(server));
+            Iterator<Show> it = Show.SHOWS.values().iterator();
+            while (it.hasNext()) if (!it.next().tick(server)) it.remove();
+        });
         ServerPlayConnectionEvents.DISCONNECT.register((handler, server) -> {
             Drone d = DRONES.remove(handler.getPlayer().getUUID());
             if (d != null) d.clearLights(server);
+            Show sh = Show.SHOWS.remove(handler.getPlayer().getUUID());
+            if (sh != null) sh.clearLights(server);
         });
         ServerLifecycleEvents.SERVER_STOPPING.register(server -> {
             DRONES.values().forEach(d -> d.clearLights(server));
             DRONES.clear();
+            Show.SHOWS.values().forEach(sh -> sh.clearLights(server));
+            Show.SHOWS.clear();
         });
 
         CommandRegistrationCallback.EVENT.register((dispatcher, registryAccess, environment) ->
             dispatcher.register(Commands.literal("drone")
+                .then(ShowCommands.node())
                 .then(Commands.literal("launch")
                     .executes(c -> {
                         ServerPlayer p = c.getSource().getPlayerOrException();
@@ -106,7 +116,7 @@ public class ParticleDroneMod implements ModInitializer {
                 .then(Commands.literal("write").then(Commands.argument("text", StringArgumentType.greedyString())
                     .executes(c -> {
                         Drone d = drone(c);
-                        d.screen = Bitmaps.fromText(StringArgumentType.getString(c, "text"), d.textColor);
+                        d.screen = Bitmaps.fromText(StringArgumentType.getString(c, "text"), d.textColor, Math.max(12, Math.min(40, d.resolution / 4)));
                         return ok(c, "已寫字（" + d.screen.px().size() + " 顆粒子）。用 | 可換行");
                     })))
                 .then(Commands.literal("color").then(Commands.argument("hex", StringArgumentType.word())
@@ -127,7 +137,7 @@ public class ParticleDroneMod implements ModInitializer {
                         MinecraftServer server = c.getSource().getServer();
                         CommandSourceStack source = c.getSource();
                         ok(c, "載入圖片中…");
-                        Bitmaps.loadImage(src).whenComplete((bmp, err) -> server.execute(() -> {
+                        Bitmaps.loadImage(src, d.resolution).whenComplete((bmp, err) -> server.execute(() -> {
                             if (err != null) {
                                 Throwable t = err.getCause() != null ? err.getCause() : err;
                                 source.sendFailure(Component.literal("圖片載入失敗：" + t.getMessage()));
@@ -137,6 +147,11 @@ public class ParticleDroneMod implements ModInitializer {
                             }
                         }));
                         return 1;
+                    })))
+                .then(Commands.literal("resolution").then(Commands.argument("px", IntegerArgumentType.integer(24, 128))
+                    .executes(c -> {
+                        drone(c).resolution = IntegerArgumentType.getInteger(c, "px");
+                        return ok(c, "解析度已設定，重新執行 write / image 後生效（畫面會變大，可用 scale 調小間距）");
                     })))
                 .then(Commands.literal("scale").then(Commands.argument("size", FloatArgumentType.floatArg(0.02f, 1.0f))
                     .executes(c -> {
