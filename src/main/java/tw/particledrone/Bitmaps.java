@@ -18,13 +18,14 @@ public final class Bitmaps {
     public record Px(int x, int y, int rgb) {}
     public record Bitmap(int w, int h, List<Px> px) {}
 
-    static final int MAX_IMG = 56;      // 圖片最長邊（像素 = 粒子數，越大越吃效能）
-    static final int MAX_TEXT_W = 160;
+    static final int MAX_TEXT_W = 400;
 
-    /** 文字：用 | 換行。 */
-    public static Bitmap fromText(String text, int rgb) {
+    public static Bitmap fromText(String text, int rgb) { return fromText(text, rgb, 20); }
+
+    /** 文字：用 | 換行；fontSize 越大像素越多、越清楚。 */
+    public static Bitmap fromText(String text, int rgb, int fontSize) {
         String[] lines = text.split("\\|");
-        Font font = new Font(Font.DIALOG, Font.BOLD, 16); // Dialog 會自動 fallback 到系統 CJK 字型
+        Font font = new Font(Font.DIALOG, Font.BOLD, Math.max(8, Math.min(64, fontSize)));
         BufferedImage probe = new BufferedImage(1, 1, BufferedImage.TYPE_INT_ARGB);
         Graphics2D g = probe.createGraphics();
         g.setFont(font);
@@ -47,8 +48,10 @@ public final class Bitmaps {
         return fromImage(img, rgb);
     }
 
-    /** 從 config/particledrone/images/ 或 http(s) 網址載入圖片（非同步）。 */
-    public static CompletableFuture<Bitmap> loadImage(String src) {
+    public static CompletableFuture<Bitmap> loadImage(String src) { return loadImage(src, 80); }
+
+    /** 從 config/particledrone/images/ 或 http(s) 網址載入圖片（非同步）。maxDim = 最長邊像素。 */
+    public static CompletableFuture<Bitmap> loadImage(String src, int maxDim) {
         return CompletableFuture.supplyAsync(() -> {
             try {
                 BufferedImage img;
@@ -70,15 +73,15 @@ public final class Bitmaps {
                     img = ImageIO.read(p.toFile());
                 }
                 if (img == null) throw new IOException("不支援的圖片格式（請用 png/jpg/gif）");
-                return fromImage(scale(img), null);
+                return fromImage(scale(img, maxDim), null);
             } catch (Exception e) {
                 throw new CompletionException(e);
             }
         });
     }
 
-    private static BufferedImage scale(BufferedImage src) {
-        double r = Math.min(1.0, (double) MAX_IMG / Math.max(src.getWidth(), src.getHeight()));
+    private static BufferedImage scale(BufferedImage src, int maxDim) {
+        double r = Math.min(1.0, (double) maxDim / Math.max(src.getWidth(), src.getHeight()));
         int w = Math.max(1, (int) Math.round(src.getWidth() * r));
         int h = Math.max(1, (int) Math.round(src.getHeight() * r));
         BufferedImage out = new BufferedImage(w, h, BufferedImage.TYPE_INT_ARGB);
