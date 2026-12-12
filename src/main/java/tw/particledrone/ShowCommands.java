@@ -43,6 +43,13 @@ public final class ShowCommands {
         return ok(c, "表演準備：" + count + " 台無人機（請在平地）。再用 shape / text / image / demo 設定圖案");
     }
 
+    /** 一個指令搞定：排隊 + 自動表演。適合單一指令方塊。 */
+    private static int go(CommandContext<CommandSourceStack> c, int count, String text) throws CommandSyntaxException {
+        start(c, count, null);
+        show(c).startDemo(text);
+        return ok(c, "開秀！" + count + " 台，自動表演中");
+    }
+
     private static int demo(CommandContext<CommandSourceStack> c, String text) throws CommandSyntaxException {
         show(c).startDemo(text);
         return ok(c, "自動表演開始（每個隊形約 12 秒，循環播放）");
@@ -58,10 +65,15 @@ public final class ShowCommands {
 
         return Commands.literal("show")
             .then(Commands.literal("start")
-                .then(Commands.argument("count", IntegerArgumentType.integer(4, 500))
+                .then(Commands.argument("count", IntegerArgumentType.integer(4, 5000))
                     .executes(c -> start(c, IntegerArgumentType.getInteger(c, "count"), null))
                     .then(Commands.argument("pos", Vec3Argument.vec3())
                         .executes(c -> start(c, IntegerArgumentType.getInteger(c, "count"), Vec3Argument.getVec3(c, "pos"))))))
+            .then(Commands.literal("go")
+                .then(Commands.argument("count", IntegerArgumentType.integer(4, 5000))
+                    .executes(c -> go(c, IntegerArgumentType.getInteger(c, "count"), null))
+                    .then(Commands.argument("text", StringArgumentType.greedyString())
+                        .executes(c -> go(c, IntegerArgumentType.getInteger(c, "count"), StringArgumentType.getString(c, "text"))))))
             .then(shape)
             .then(Commands.literal("text").then(Commands.argument("text", StringArgumentType.greedyString())
                 .executes(c -> {

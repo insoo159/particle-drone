@@ -2,6 +2,7 @@ package tw.particledrone;
 
 import java.awt.Color;
 import java.util.*;
+import java.util.function.IntFunction;
 
 /** 隊形：產生一組「相對座標點」，半徑約 1，之後由 Show 依大小縮放。 */
 public final class Shapes {
@@ -12,13 +13,31 @@ public final class Shapes {
 
     public static List<Pt> byName(String name, int n) {
         return switch (name) {
-            case "heart" -> heart(n);
-            case "star" -> star(n);
+            case "heart" -> layered(Shapes::heart, n);
+            case "star" -> layered(Shapes::star, n);
             case "sphere" -> sphere(n);
             case "helix" -> helix(n);
             case "wave" -> wave(n);
-            default -> circle(n);
+            default -> layered(Shapes::circle, n);
         };
+    }
+
+    /** 台數很多時，把輪廓做成由外到內的多層，看起來是「填滿」的。 */
+    static List<Pt> layered(IntFunction<List<Pt>> gen, int n) {
+        if (n <= 240) return gen.apply(n);
+        int layers = Math.min(14, (int) Math.ceil(n / 240.0));
+        double[] sc = new double[layers];
+        double sum = 0;
+        for (int j = 0; j < layers; j++) { sc[j] = 1.0 - j * (0.88 / layers); sum += sc[j]; }
+        List<Pt> out = new ArrayList<>();
+        int used = 0;
+        for (int j = 0; j < layers; j++) {
+            int cnt = (j == layers - 1) ? n - used : (int) Math.round(n * sc[j] / sum);
+            used += cnt;
+            if (cnt <= 0) continue;
+            for (Pt p : gen.apply(cnt)) out.add(new Pt(p.u() * sc[j], p.v() * sc[j], p.w(), p.rgb()));
+        }
+        return out;
     }
 
     static int hue(double h) {
@@ -87,10 +106,11 @@ public final class Shapes {
     public static List<Pt> helix(int n) {
         List<Pt> l = new ArrayList<>();
         int per = Math.max(1, (n + 1) / 2);
+        double turns = Math.max(3.0, n / 150.0);
         for (int i = 0; i < n; i++) {
             int strand = i % 2, k = i / 2;
             double t = (double) k / Math.max(1, per - 1);
-            double a = t * 6 * Math.PI + strand * Math.PI;
+            double a = t * turns * 2 * Math.PI + strand * Math.PI;
             l.add(new Pt(0.6 * Math.cos(a), -1 + 2 * t, 0.6 * Math.sin(a), hue(t)));
         }
         return l;
@@ -132,7 +152,7 @@ public final class Shapes {
     private static List<Bitmaps.Px> spread(List<Bitmaps.Px> src, int n) {
         List<Bitmaps.Px> shuf = new ArrayList<>(src);
         Collections.shuffle(shuf, new Random(7));
-        if (shuf.size() > 4000) shuf = new ArrayList<>(shuf.subList(0, 4000));
+        if (shuf.size() > 20000) shuf = new ArrayList<>(shuf.subList(0, 20000));
         double lo = 0, hi = 200;
         for (int it = 0; it < 10; it++) {
             double mid = (lo + hi) / 2;
@@ -142,17 +162,35 @@ public final class Shapes {
         return best.subList(0, Math.min(n, best.size()));
     }
 
+    /** 用格子加速的均勻取樣（點很多時也很快）。 */
     private static List<Bitmaps.Px> greedy(List<Bitmaps.Px> pts, double d) {
-        double d2 = d * d;
         List<Bitmaps.Px> acc = new ArrayList<>();
+        if (d < 0.5) { acc.addAll(pts); return acc; }
+        double d2 = d * d;
+        Map<Long, List<Bitmaps.Px>> grid = new HashMap<>();
         for (Bitmaps.Px p : pts) {
+            int cx = (int) Math.floor(p.x() / d), cy = (int) Math.floor(p.y() / d);
             boolean ok = true;
-            for (Bitmaps.Px a : acc) {
-                double dx = a.x() - p.x(), dy = a.y() - p.y();
-                if (dx * dx + dy * dy < d2) { ok = false; break; }
+            outer:
+            for (int gx = cx - 1; gx <= cx + 1; gx++) {
+                for (int gy = cy - 1; gy <= cy + 1; gy++) {
+                    List<Bitmaps.Px> cell = grid.get(cellKey(gx, gy));
+                    if (cell == null) continue;
+                    for (Bitmaps.Px a : cell) {
+                        double dx = a.x() - p.x(), dy = a.y() - p.y();
+                        if (dx * dx + dy * dy < d2) { ok = false; break outer; }
+                    }
+                }
             }
-            if (ok) acc.add(p);
+            if (ok) {
+                grid.computeIfAbsent(cellKey(cx, cy), k -> new ArrayList<>()).add(p);
+                acc.add(p);
+            }
         }
         return acc;
+    }
+
+    private static long cellKey(int x, int y) {
+        return ((long) x << 32) ^ (y & 0xFFFFFFFFL);
     }
 }

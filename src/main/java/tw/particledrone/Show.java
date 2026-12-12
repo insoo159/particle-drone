@@ -41,6 +41,8 @@ public final class Show {
     record Scene(String kind, String arg) {}
 
     static final int SPINUP_TICKS = 60;
+    static final int PARTICLES_PER_TICK = 700;   // 每 tick 每位玩家最多送幾顆粒子（台數多時自動降低刷新率）
+    static final int MAX_LIGHTS = 48;
     static final int HOLD = 240;        // 每個隊形停留 12 秒（含變形時間）
     static final int FIRST_HOLD = 360;  // 第一個隊形多給時間起飛
     static final double VIEW_RANGE_SQ = 220.0 * 220.0;
@@ -68,24 +70,28 @@ public final class Show {
     public Show(UUID key, ServerLevel level, Vec3 origin, double yawDeg, int count, Vec3 centerOrNull) {
         this.key = key;
         dim = level.dimension();
+        size = Math.max(14, Math.sqrt(count));   // 台數越多，隊形越大
         double yaw = Math.toRadians(yawDeg);
         double fx = -Math.sin(yaw), fz = Math.cos(yaw);
         double rx = -Math.cos(yaw), rz = -Math.sin(yaw);
         base = new Vec3(origin.x + fx * 4, origin.y + 0.3, origin.z + fz * 4);
         center = centerOrNull != null ? centerOrNull
-                : new Vec3(origin.x + fx * 45, origin.y + 20 + size, origin.z + fz * 45);
+                : new Vec3(origin.x + fx * (30 + size), origin.y + 20 + size, origin.z + fz * (30 + size));
 
         double dx = origin.x - center.x, dz = origin.z - center.z;
         double len = Math.hypot(dx, dz);
         if (len < 1) { faceX = 0; faceZ = 1; } else { faceX = dx / len; faceZ = dz / len; }
 
-        int cols = (int) Math.ceil(Math.sqrt(count));
-        double sp = 1.6;
+        int layers = Math.max(1, Math.min(10, (int) Math.ceil(count / 600.0)));
+        int perLayer = (int) Math.ceil(count / (double) layers);
+        int cols = (int) Math.ceil(Math.sqrt(perLayer));
+        double sp = count > 300 ? 1.3 : 1.6;
         for (int i = 0; i < count; i++) {
-            int gx = i % cols, gz = i / cols;
+            int layer = i / perLayer, k = i % perLayer;
+            int gx = k % cols, gz = k / cols;
             double off = (gx - (cols - 1) / 2.0) * sp;
             Unit u = new Unit();
-            u.pos = new Vec3(base.x + rx * off + fx * gz * sp, base.y, base.z + rz * off + fz * gz * sp);
+            u.pos = new Vec3(base.x + rx * off + fx * gz * sp, base.y + layer * 1.4, base.z + rz * off + fz * gz * sp);
             u.home = u.tgt = u.pos;
             units.add(u);
         }
@@ -114,7 +120,7 @@ public final class Show {
             runSceneQuiet(demoList.get(demoIndex++ % demoList.size()));
         } else {
             runScene(demoList.get(demoIndex++ % demoList.size()));
-            sceneTimer = HOLD;
+            sceneTimer = holdTicks();
         }
     }
 
@@ -192,7 +198,7 @@ public final class Show {
             T t = ts.get(i);
             u.tgt = t.p();
             u.tgtRgb = t.rgb();
-            u.delay = rng.nextInt(fromGround ? 45 : 20);
+            u.delay = rng.nextInt(fromGround ? 45 + units.size() / 50 : 20 + units.size() / 250);
             u.wp = fromGround ? new Vec3(u.pos.x, t.p().y, u.pos.z) : null;  // 先垂直升空，再水平歸位
         }
     }
@@ -224,27 +230,29 @@ public final class Show {
                     phaseAge = 0;
                     for (Unit u : units) u.rgb = 0xFFFFFF;
                     applyFormation(current, true);
-                    if (demo) sceneTimer = FIRST_HOLD;
+                    if (demo) sceneTimer = holdTicks() + 120;
                     lvl.playSound(null, base.x, base.y, base.z, SoundEvents.FIREWORK_ROCKET_LAUNCH, SoundSource.AMBIENT, 6f, 0.7f);
                 }
             }
             case FLY -> {
                 if (demo && --sceneTimer <= 0) {
                     runScene(demoList.get(demoIndex++ % demoList.size()));
-                    sceneTimer = HOLD;
+                    sceneTimer = holdTicks();
                 }
-                moveAll(0.6);
+                moveAll(0.6 + size * 0.012);
             }
             case LAND -> {
-                moveAll(0.5);
+                moveAll(0.5 + size * 0.012);
                 if (allHome() || phaseAge > 900) { clearLights(server); return false; }
             }
         }
 
-        if (age % 3 == 0) render(lvl);
+        render(lvl);
         if (age % 10 == 0) updateLights(lvl);
         return true;
     }
+
+    private int holdTicks() { return (int) (HOLD + Math.max(0, size - 14) * 2); }
 
     private void moveAll(double maxSpeed) {
         for (Unit u : units) {
@@ -290,11 +298,14 @@ public final class Show {
             if (sp.distanceToSqr(center) < VIEW_RANGE_SQ || sp.distanceToSqr(base) < 100 * 100) vs.add(sp);
         if (vs.isEmpty()) return;
 
-        for (int i = 0; i < units.size(); i++) {
+        int n = units.size();
+        int interval = Math.max(3, (int) Math.ceil(n / (double) PARTICLES_PER_TICK));  // 每台每幾 tick 畫一次
+        float ledSize = n > 1500 ? 1.0f : 1.5f;                                       // 小一點 = 壽命短 = 不超過客戶端粒子上限
+        for (int i = age % interval; i < n; i += interval) {
             Unit u = units.get(i);
             double bob = (u.moving || phase == Phase.SPINUP) ? 0 : Math.sin(age * 0.1 + i) * 0.12;
             double x = u.pos.x, y = u.pos.y + bob, z = u.pos.z;
-            emit(lvl, vs, new DustParticleOptions(u.rgb, 1.5f), x, y, z, 1, 0, 0, 0, 0);
+            emit(lvl, vs, new DustParticleOptions(u.rgb, ledSize), x, y, z, 1, 0, 0, 0, 0);
             if (u.wp != null && u.delay <= 0)   // 垂直升空時噴尾跡
                 emit(lvl, vs, ParticleTypes.END_ROD, x, y - 0.3, z, 0, 0, -1, 0, 0.25);
         }
@@ -308,15 +319,21 @@ public final class Show {
     // ---------- 夜間補光（每 8 格一格光源，位置固定不閃）----------
 
     private void updateLights(ServerLevel lvl) {
-        Set<BlockPos> cells = new HashSet<>();
-        Set<BlockPos> want = new HashSet<>();
+        Map<BlockPos, Integer> counts = new HashMap<>();
         for (Unit u : units) {
             BlockPos c = new BlockPos(Math.floorDiv((int) Math.floor(u.pos.x), 8),
                     Math.floorDiv((int) Math.floor(u.pos.y), 8), Math.floorDiv((int) Math.floor(u.pos.z), 8));
-            if (cells.add(c)) {
-                want.add(new BlockPos(c.getX() * 8 + 4, c.getY() * 8 + 4, c.getZ() * 8 + 4));
-                if (want.size() >= 24) break;
-            }
+            counts.merge(c, 1, Integer::sum);
+        }
+        List<Map.Entry<BlockPos, Integer>> es = new ArrayList<>(counts.entrySet());
+        es.sort((x, y) -> {
+            int c = Integer.compare(y.getValue(), x.getValue());
+            return c != 0 ? c : Long.compare(x.getKey().asLong(), y.getKey().asLong());
+        });
+        Set<BlockPos> want = new HashSet<>();
+        for (int i = 0; i < es.size() && i < MAX_LIGHTS; i++) {
+            BlockPos c = es.get(i).getKey();
+            want.add(new BlockPos(c.getX() * 8 + 4, c.getY() * 8 + 4, c.getZ() * 8 + 4));
         }
         Iterator<BlockPos> it = lights.iterator();
         while (it.hasNext()) {
