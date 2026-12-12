@@ -55,6 +55,23 @@ public final class Drone {
         pos = target = p.position().add(0, 1.5, 0);
     }
 
+    /** 不屬於任何玩家的無人機（指令方塊 / 主控台用）。key 通常是 Show.CMD_KEY。 */
+    public Drone(UUID key, ServerLevel level, Vec3 where) {
+        owner = key;
+        dim = lastDim = level.dimension();
+        pos = target = where;
+    }
+
+    /** 直接用座標起飛：從 pad 起飛，飛到 target，螢幕正面朝向 yawDeg（0=南 90=西 180=北 -90=東）。 */
+    public static Drone launchAt(UUID key, ServerLevel level, Vec3 pad, Vec3 target, double yawDeg) {
+        Drone d = new Drone(key, level, new Vec3(pad.x, pad.y + 0.4, pad.z));
+        d.target = target;
+        d.mode = Mode.SPINUP;
+        d.rotorSpeed = 0.2;
+        d.fixedYaw = yawDeg;
+        return d;
+    }
+
     /** 從玩家前方地面起飛，飛往 target。 */
     public static Drone launch(ServerPlayer p, Vec3 target) {
         Drone d = new Drone(p);
@@ -72,19 +89,24 @@ public final class Drone {
     }
 
     public void goTo(ServerPlayer p, Vec3 where) {
-        dim = p.level().dimension();
+        goTo((ServerLevel) p.level(), where);
+    }
+
+    public void goTo(ServerLevel level, Vec3 where) {
+        dim = level.dimension();
         target = where;
         mode = Mode.CRUISE;
         phaseAge = 0;
     }
 
     public void tick(MinecraftServer server) {
-        ServerPlayer p = server.getPlayerList().getPlayer(owner);
-        if (p == null) return;
+        boolean global = owner.equals(Show.CMD_KEY);   // 全域無人機：不需要玩家
+        ServerPlayer p = global ? null : server.getPlayerList().getPlayer(owner);
+        if (!global && p == null) return;
         age++;
         phaseAge++;
 
-        if (mode == Mode.FOLLOW) {
+        if (mode == Mode.FOLLOW && p != null) {
             dim = p.level().dimension();
             double yaw = Math.toRadians(p.getYRot());
             double fx = -Math.sin(yaw), fz = Math.cos(yaw);
@@ -112,7 +134,7 @@ public final class Drone {
         if (fixedYaw != null) {
             double y = Math.toRadians(fixedYaw);
             faceX = -Math.sin(y); faceZ = Math.cos(y);
-        } else {
+        } else if (p != null) {
             double tx = p.getX() - pos.x, tz = p.getZ() - pos.z;
             double len = Math.hypot(tx, tz);
             if (len > 1.0) { faceX = tx / len; faceZ = tz / len; }
@@ -147,13 +169,13 @@ public final class Drone {
 
     private void tickSpinup(ServerLevel lvl, ServerPlayer p) {
         rotorSpeed = 0.2 + 1.1 * Math.min(1.0, phaseAge / (double) SPINUP_TICKS);
-        if (phaseAge == 1) msg(p, "3");
-        if (phaseAge == 18) msg(p, "2");
-        if (phaseAge == 35) msg(p, "1");
+        if (phaseAge == 1) broadcast(lvl, "3");
+        if (phaseAge == 18) broadcast(lvl, "2");
+        if (phaseAge == 35) broadcast(lvl, "1");
         if (age % 2 == 0)
             lvl.sendParticles(ParticleTypes.CLOUD, pos.x, pos.y - 0.3, pos.z, 4, bs * 0.4, 0.05, bs * 0.4, 0.03);
         if (phaseAge >= SPINUP_TICKS) {
-            msg(p, "起飛！");
+            broadcast(lvl, "起飛！");
             mode = Mode.CLIMB;
             phaseAge = 0;
             lvl.playSound(null, pos.x, pos.y, pos.z, SoundEvents.FIREWORK_ROCKET_LAUNCH, SoundSource.AMBIENT, 4f, 0.8f);
@@ -201,8 +223,9 @@ public final class Drone {
         emit(lvl, vs, ParticleTypes.END_ROD, pos.x, pos.y - 0.2 * bs, pos.z, 0, 0, -1, 0, 0.4);
     }
 
-    private static void msg(ServerPlayer p, String s) {
-        p.displayClientMessage(Component.literal(s), true);
+    private void broadcast(ServerLevel lvl, String s) {
+        for (ServerPlayer sp : lvl.players())
+            if (sp.distanceToSqr(pos) < 100 * 100) sp.displayClientMessage(Component.literal(s), true);
     }
 
     // ---------- 繪製 ----------

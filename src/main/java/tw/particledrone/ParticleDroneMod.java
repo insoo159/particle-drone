@@ -4,6 +4,7 @@ import com.mojang.brigadier.arguments.BoolArgumentType;
 import com.mojang.brigadier.arguments.FloatArgumentType;
 import com.mojang.brigadier.arguments.IntegerArgumentType;
 import com.mojang.brigadier.arguments.StringArgumentType;
+import com.mojang.brigadier.builder.LiteralArgumentBuilder;
 import com.mojang.brigadier.context.CommandContext;
 import com.mojang.brigadier.exceptions.CommandSyntaxException;
 import com.mojang.brigadier.exceptions.SimpleCommandExceptionType;
@@ -57,9 +58,10 @@ public class ParticleDroneMod implements ModInitializer {
         CommandRegistrationCallback.EVENT.register((dispatcher, registryAccess, environment) ->
             dispatcher.register(Commands.literal("drone")
                 .then(ShowCommands.node())
+                .then(atNode())
                 .then(Commands.literal("launch")
                     .executes(c -> {
-                        ServerPlayer p = c.getSource().getPlayerOrException();
+                        ServerPlayer p = requirePlayer(c);
                         double yaw = Math.toRadians(p.getYRot());
                         return launch(c, new Vec3(p.getX() - Math.sin(yaw) * 30, p.getY() + 45, p.getZ() + Math.cos(yaw) * 30));
                     })
@@ -88,17 +90,22 @@ public class ParticleDroneMod implements ModInitializer {
                         return ok(c, "螢幕朝向已固定（0=南 90=西 180=北 -90=東）");
                     })))
                 .then(Commands.literal("spawn").executes(c -> {
-                    ServerPlayer p = c.getSource().getPlayerOrException();
+                    ServerPlayer p = requirePlayer(c);
                     DRONES.put(p.getUUID(), new Drone(p));
                     return ok(c, "無人機起飛！");
                 }))
                 .then(Commands.literal("remove").executes(c -> {
-                    Drone old = DRONES.remove(c.getSource().getPlayerOrException().getUUID());
+                    ServerPlayer pl = c.getSource().getPlayer();
+                    Drone old = pl != null ? DRONES.remove(pl.getUUID()) : null;
+                    if (old == null) old = DRONES.remove(Show.CMD_KEY);   // 沒有自己的 → 收回全域無人機
                     if (old != null) old.clearLights(c.getSource().getServer());
                     return ok(c, "無人機已收回");
                 }))
                 .then(Commands.literal("follow").executes(c -> {
-                    drone(c).mode = Drone.Mode.FOLLOW;
+                    Drone d = drone(c);
+                    if (d.owner.equals(Show.CMD_KEY))
+                        throw new SimpleCommandExceptionType(Component.literal("座標無人機沒有主人，不能跟隨。請用 goto <x y z> 或 stay")).create();
+                    d.mode = Drone.Mode.FOLLOW;
                     return ok(c, "跟隨模式");
                 }))
                 .then(Commands.literal("stay").executes(c -> {
@@ -110,7 +117,7 @@ public class ParticleDroneMod implements ModInitializer {
                 .then(Commands.literal("goto").then(Commands.argument("pos", Vec3Argument.vec3())
                     .executes(c -> {
                         Drone d = drone(c);
-                        d.goTo(c.getSource().getPlayerOrException(), Vec3Argument.getVec3(c, "pos"));
+                        d.goTo(c.getSource().getLevel(), Vec3Argument.getVec3(c, "pos"));
                         return ok(c, "出發！");
                     })))
                 .then(Commands.literal("write").then(Commands.argument("text", StringArgumentType.greedyString())
@@ -166,8 +173,37 @@ public class ParticleDroneMod implements ModInitializer {
     }
 
 
+    private static LiteralArgumentBuilder<CommandSourceStack> atNode() {
+        return Commands.literal("at")
+            .then(Commands.argument("pad", Vec3Argument.vec3())
+                .then(Commands.argument("target", Vec3Argument.vec3())
+                    .then(Commands.argument("yaw", FloatArgumentType.floatArg(-360f, 360f))
+                        .executes(c -> launchAt(c)))));
+    }
+
+    /** 直接用座標起飛，不需要玩家；全域一台。螢幕正面朝向 yaw（0=南 90=西 180=北 -90=東）。 */
+    private static int launchAt(CommandContext<CommandSourceStack> c) throws CommandSyntaxException {
+        CommandSourceStack src = c.getSource();
+        Vec3 pad = Vec3Argument.getVec3(c, "pad");
+        Vec3 target = Vec3Argument.getVec3(c, "target");
+        double yaw = FloatArgumentType.getFloat(c, "yaw");
+        Drone old = DRONES.remove(Show.CMD_KEY);
+        Drone d = Drone.launchAt(Show.CMD_KEY, src.getLevel(), pad, target, yaw);
+        if (old != null) { old.clearLights(src.getServer()); d.copySettingsFrom(old); d.fixedYaw = yaw; }
+        DRONES.put(Show.CMD_KEY, d);
+        return ok(c, String.format("座標無人機：(%.0f, %.0f, %.0f) 起飛 → (%.0f, %.0f, %.0f)，螢幕朝向 yaw %.0f",
+                pad.x, pad.y, pad.z, target.x, target.y, target.z, yaw));
+    }
+
+    private static ServerPlayer requirePlayer(CommandContext<CommandSourceStack> c) throws CommandSyntaxException {
+        ServerPlayer p = c.getSource().getPlayer();
+        if (p == null)
+            throw new SimpleCommandExceptionType(Component.literal("這個指令需要玩家。指令方塊 / 主控台請用 /drone at <起飛點> <目標點> <yaw>")).create();
+        return p;
+    }
+
     private static int launch(CommandContext<CommandSourceStack> c, Vec3 target) throws CommandSyntaxException {
-        ServerPlayer p = c.getSource().getPlayerOrException();
+        ServerPlayer p = requirePlayer(c);
         Drone old = DRONES.remove(p.getUUID());
         Drone d = Drone.launch(p, target);
         if (old != null) { old.clearLights(c.getSource().getServer()); d.copySettingsFrom(old); }
@@ -176,9 +212,10 @@ public class ParticleDroneMod implements ModInitializer {
     }
 
     private static Drone drone(CommandContext<CommandSourceStack> c) throws CommandSyntaxException {
-        ServerPlayer p = c.getSource().getPlayerOrException();
-        Drone d = DRONES.get(p.getUUID());
-        if (d == null) throw new SimpleCommandExceptionType(Component.literal("你還沒有無人機，先用 /drone spawn")).create();
+        ServerPlayer p = c.getSource().getPlayer();
+        Drone d = p != null ? DRONES.get(p.getUUID()) : null;
+        if (d == null) d = DRONES.get(Show.CMD_KEY);      // 沒有自己的就控制「座標無人機」
+        if (d == null) throw new SimpleCommandExceptionType(Component.literal("還沒有無人機，先用 /drone spawn 或 /drone at <起飛點> <目標點> <yaw>")).create();
         return d;
     }
 
