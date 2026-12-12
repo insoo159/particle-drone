@@ -1,0 +1,345 @@
+package tw.particledrone;
+
+import net.minecraft.commands.CommandSourceStack;
+import net.minecraft.core.BlockPos;
+import net.minecraft.core.particles.DustParticleOptions;
+import net.minecraft.core.particles.ParticleOptions;
+import net.minecraft.core.particles.ParticleTypes;
+import net.minecraft.network.chat.Component;
+import net.minecraft.resources.ResourceKey;
+import net.minecraft.server.MinecraftServer;
+import net.minecraft.server.level.ServerLevel;
+import net.minecraft.server.level.ServerPlayer;
+import net.minecraft.sounds.SoundEvents;
+import net.minecraft.sounds.SoundSource;
+import net.minecraft.world.level.Level;
+import net.minecraft.world.level.block.Blocks;
+import net.minecraft.world.phys.Vec3;
+
+import java.util.*;
+
+/** 無人機燈光秀：很多台無人機，每台是一顆發光的點，排成各種隊形。 */
+public final class Show {
+    public static final Map<UUID, Show> SHOWS = new HashMap<>();
+    /** 指令方塊 / 主控台 / function 共用同一場表演。玩家則每人一場。 */
+    public static final UUID CMD_KEY = new UUID(0L, 1L);
+
+    public static UUID keyFor(CommandSourceStack src) {
+        ServerPlayer p = src.getPlayer();
+        return p != null ? p.getUUID() : CMD_KEY;
+    }
+
+    enum Phase { SPINUP, FLY, LAND }
+
+    static final class Unit {
+        Vec3 pos, home, tgt, wp;
+        int rgb = 0x00FF66, tgtRgb = 0x00FF66;
+        int delay;
+        boolean moving;
+    }
+
+    record Scene(String kind, String arg) {}
+
+    static final int SPINUP_TICKS = 60;
+    static final int HOLD = 240;        // 每個隊形停留 12 秒（含變形時間）
+    static final int FIRST_HOLD = 360;  // 第一個隊形多給時間起飛
+    static final double VIEW_RANGE_SQ = 220.0 * 220.0;
+
+    final UUID key;
+    final ResourceKey<Level> dim;
+    final List<Unit> units = new ArrayList<>();
+    final Random rng = new Random();
+    final Vec3 base;
+    Vec3 center;
+    double faceX, faceZ;
+    double size = 14;           // 隊形半徑（格）
+    int textColor = 0xFFFFFF;
+
+    Phase phase = Phase.SPINUP;
+    int phaseAge, age;
+    List<Shapes.Pt> current;
+
+    boolean demo;
+    List<Scene> demoList = new ArrayList<>();
+    int demoIndex, sceneTimer;
+
+    final Set<BlockPos> lights = new HashSet<>();
+
+    public Show(UUID key, ServerLevel level, Vec3 origin, double yawDeg, int count, Vec3 centerOrNull) {
+        this.key = key;
+        dim = level.dimension();
+        double yaw = Math.toRadians(yawDeg);
+        double fx = -Math.sin(yaw), fz = Math.cos(yaw);
+        double rx = -Math.cos(yaw), rz = -Math.sin(yaw);
+        base = new Vec3(origin.x + fx * 4, origin.y + 0.3, origin.z + fz * 4);
+        center = centerOrNull != null ? centerOrNull
+                : new Vec3(origin.x + fx * 45, origin.y + 20 + size, origin.z + fz * 45);
+
+        double dx = origin.x - center.x, dz = origin.z - center.z;
+        double len = Math.hypot(dx, dz);
+        if (len < 1) { faceX = 0; faceZ = 1; } else { faceX = dx / len; faceZ = dz / len; }
+
+        int cols = (int) Math.ceil(Math.sqrt(count));
+        double sp = 1.6;
+        for (int i = 0; i < count; i++) {
+            int gx = i % cols, gz = i / cols;
+            double off = (gx - (cols - 1) / 2.0) * sp;
+            Unit u = new Unit();
+            u.pos = new Vec3(base.x + rx * off + fx * gz * sp, base.y, base.z + rz * off + fz * gz * sp);
+            u.home = u.tgt = u.pos;
+            units.add(u);
+        }
+        current = Shapes.circle(count);
+    }
+
+    // ---------- 指令用 ----------
+
+    public void cmdShape(String name) { demo = false; setShape(name); }
+    public void cmdText(String text) { demo = false; setBitmap(Bitmaps.fromText(text, textColor, 40)); }
+    public void cmdBitmap(Bitmaps.Bitmap bmp) { demo = false; setBitmap(bmp); }
+
+    public void resize(double s) {
+        size = s;
+        if (phase == Phase.FLY) applyFormation(current, false);
+    }
+
+    public void startDemo(String text) {
+        demoList.clear();
+        for (String s : List.of("sphere", "heart", "star", "helix", "wave", "circle"))
+            demoList.add(new Scene(s, ""));
+        if (text != null && !text.isBlank()) demoList.add(new Scene("text", text));
+        demo = true;
+        demoIndex = 0;
+        if (phase == Phase.SPINUP) {
+            runSceneQuiet(demoList.get(demoIndex++ % demoList.size()));
+        } else {
+            runScene(demoList.get(demoIndex++ % demoList.size()));
+            sceneTimer = HOLD;
+        }
+    }
+
+    public void stop() {
+        demo = false;
+        phase = Phase.LAND;
+        phaseAge = 0;
+        for (Unit u : units) {
+            u.tgt = u.home;
+            u.wp = null;
+            u.tgtRgb = 0xFF4040;
+            u.delay = rng.nextInt(40);
+        }
+    }
+
+    // ---------- 隊形 ----------
+
+    private void setShape(String name) {
+        current = Shapes.byName(name, units.size());
+        morph();
+    }
+
+    private void setBitmap(Bitmaps.Bitmap bmp) {
+        current = Shapes.fromBitmap(bmp, units.size());
+        morph();
+    }
+
+    private void morph() {
+        if (phase != Phase.FLY) return;
+        applyFormation(current, false);
+        ServerLevel lvl = levelOrNull();
+        if (lvl != null)
+            lvl.playSound(null, center.x, center.y, center.z, SoundEvents.FIREWORK_ROCKET_TWINKLE, SoundSource.AMBIENT, 6f, 1f);
+    }
+
+    private MinecraftServer serverRef;
+
+    private ServerLevel levelOrNull() {
+        return serverRef == null ? null : serverRef.getLevel(dim);
+    }
+
+    private void runScene(Scene s) {
+        if (s.kind().equals("text")) setBitmap(Bitmaps.fromText(s.arg(), textColor, 40));
+        else setShape(s.kind());
+    }
+
+    /** 起飛前只設定「第一個隊形」，不播音效。 */
+    private void runSceneQuiet(Scene s) {
+        if (s.kind().equals("text")) current = Shapes.fromBitmap(Bitmaps.fromText(s.arg(), textColor, 40), units.size());
+        else current = Shapes.byName(s.kind(), units.size());
+    }
+
+    private void applyFormation(List<Shapes.Pt> pts, boolean fromGround) {
+        int n = units.size();
+        List<Shapes.Pt> list = new ArrayList<>(pts);
+        if (list.size() < n) list.addAll(Shapes.halo(n - list.size()));
+        while (list.size() > n) list.remove(list.size() - 1);
+
+        double rx = faceZ, rz = -faceX;
+        record T(Vec3 p, int rgb, double u, double v) {}
+        List<T> ts = new ArrayList<>();
+        for (Shapes.Pt p : list) {
+            double u = p.u() * size, v = p.v() * size, w = p.w() * size;
+            ts.add(new T(new Vec3(center.x + rx * u + faceX * w, center.y + v, center.z + rz * u + faceZ * w),
+                    p.rgb(), u, v));
+        }
+        ts.sort(Comparator.comparingDouble(T::u).thenComparingDouble(T::v));
+
+        List<Unit> us = new ArrayList<>(units);
+        us.sort(Comparator.comparingDouble((Unit x) -> (x.pos.x - center.x) * rx + (x.pos.z - center.z) * rz)
+                .thenComparingDouble(x -> x.pos.y));
+
+        for (int i = 0; i < n; i++) {
+            Unit u = us.get(i);
+            T t = ts.get(i);
+            u.tgt = t.p();
+            u.tgtRgb = t.rgb();
+            u.delay = rng.nextInt(fromGround ? 45 : 20);
+            u.wp = fromGround ? new Vec3(u.pos.x, t.p().y, u.pos.z) : null;  // 先垂直升空，再水平歸位
+        }
+    }
+
+    // ---------- 每 tick ----------
+
+    /** 回傳 false 代表表演結束，可移除。 */
+    public boolean tick(MinecraftServer server) {
+        serverRef = server;
+        ServerLevel lvl = server.getLevel(dim);
+        if (lvl == null) { clearLights(server); return false; }
+        if (!key.equals(CMD_KEY) && server.getPlayerList().getPlayer(key) == null) { clearLights(server); return false; }
+        age++;
+        phaseAge++;
+
+        switch (phase) {
+            case SPINUP -> {
+                if (phaseAge == 1) broadcast(lvl, "3");
+                if (phaseAge == 20) broadcast(lvl, "2");
+                if (phaseAge == 40) broadcast(lvl, "1");
+                for (Unit u : units) u.rgb = ((age / 5) % 2 == 0) ? 0x00FF66 : 0x006633;
+                if (age % 4 == 0) {
+                    double spread = Math.sqrt(units.size()) * 0.7;
+                    lvl.sendParticles(ParticleTypes.CLOUD, base.x, base.y, base.z, 8, spread, 0.05, spread, 0.02);
+                }
+                if (phaseAge >= SPINUP_TICKS) {
+                    broadcast(lvl, "起飛！");
+                    phase = Phase.FLY;
+                    phaseAge = 0;
+                    for (Unit u : units) u.rgb = 0xFFFFFF;
+                    applyFormation(current, true);
+                    if (demo) sceneTimer = FIRST_HOLD;
+                    lvl.playSound(null, base.x, base.y, base.z, SoundEvents.FIREWORK_ROCKET_LAUNCH, SoundSource.AMBIENT, 6f, 0.7f);
+                }
+            }
+            case FLY -> {
+                if (demo && --sceneTimer <= 0) {
+                    runScene(demoList.get(demoIndex++ % demoList.size()));
+                    sceneTimer = HOLD;
+                }
+                moveAll(0.6);
+            }
+            case LAND -> {
+                moveAll(0.5);
+                if (allHome() || phaseAge > 900) { clearLights(server); return false; }
+            }
+        }
+
+        if (age % 3 == 0) render(lvl);
+        if (age % 10 == 0) updateLights(lvl);
+        return true;
+    }
+
+    private void moveAll(double maxSpeed) {
+        for (Unit u : units) {
+            u.rgb = lerp(u.rgb, u.tgtRgb, 0.08);
+            if (u.delay > 0) { u.delay--; continue; }
+            Vec3 goal = u.wp != null ? u.wp : u.tgt;
+            Vec3 d = goal.subtract(u.pos);
+            double dist = d.length();
+            if (dist < 0.12) {
+                u.pos = goal;
+                if (u.wp != null) u.wp = null;
+                else if (u.moving) { u.moving = false; u.rgb = 0xFFFFFF; }   // 到位時閃一下白光
+                continue;
+            }
+            double sp = Math.min(dist, Math.min(maxSpeed, Math.max(0.08, dist * 0.07)));
+            u.pos = u.pos.add(d.scale(sp / dist));
+            u.moving = true;
+        }
+    }
+
+    private boolean allHome() {
+        for (Unit u : units) if (u.pos.distanceToSqr(u.home) > 0.09) return false;
+        return true;
+    }
+
+    private static int lerp(int a, int b, double t) {
+        int r = (int) (((a >> 16) & 255) * (1 - t) + ((b >> 16) & 255) * t);
+        int g = (int) (((a >> 8) & 255) * (1 - t) + ((b >> 8) & 255) * t);
+        int bl = (int) ((a & 255) * (1 - t) + (b & 255) * t);
+        return (r << 16) | (g << 8) | bl;
+    }
+
+    private void broadcast(ServerLevel lvl, String s) {
+        for (ServerPlayer sp : lvl.players())
+            if (sp.distanceToSqr(base) < 100 * 100) sp.displayClientMessage(Component.literal(s), true);
+    }
+
+    // ---------- 繪製 ----------
+
+    private void render(ServerLevel lvl) {
+        List<ServerPlayer> vs = new ArrayList<>();
+        for (ServerPlayer sp : lvl.players())
+            if (sp.distanceToSqr(center) < VIEW_RANGE_SQ || sp.distanceToSqr(base) < 100 * 100) vs.add(sp);
+        if (vs.isEmpty()) return;
+
+        for (int i = 0; i < units.size(); i++) {
+            Unit u = units.get(i);
+            double bob = (u.moving || phase == Phase.SPINUP) ? 0 : Math.sin(age * 0.1 + i) * 0.12;
+            double x = u.pos.x, y = u.pos.y + bob, z = u.pos.z;
+            emit(lvl, vs, new DustParticleOptions(u.rgb, 1.5f), x, y, z, 1, 0, 0, 0, 0);
+            if (u.wp != null && u.delay <= 0)   // 垂直升空時噴尾跡
+                emit(lvl, vs, ParticleTypes.END_ROD, x, y - 0.3, z, 0, 0, -1, 0, 0.25);
+        }
+    }
+
+    private static void emit(ServerLevel lvl, List<ServerPlayer> vs, ParticleOptions o,
+                             double x, double y, double z, int n, double dx, double dy, double dz, double sp) {
+        for (ServerPlayer p : vs) lvl.sendParticles(p, o, true, true, x, y, z, n, dx, dy, dz, sp);
+    }
+
+    // ---------- 夜間補光（每 8 格一格光源，位置固定不閃）----------
+
+    private void updateLights(ServerLevel lvl) {
+        Set<BlockPos> cells = new HashSet<>();
+        Set<BlockPos> want = new HashSet<>();
+        for (Unit u : units) {
+            BlockPos c = new BlockPos(Math.floorDiv((int) Math.floor(u.pos.x), 8),
+                    Math.floorDiv((int) Math.floor(u.pos.y), 8), Math.floorDiv((int) Math.floor(u.pos.z), 8));
+            if (cells.add(c)) {
+                want.add(new BlockPos(c.getX() * 8 + 4, c.getY() * 8 + 4, c.getZ() * 8 + 4));
+                if (want.size() >= 24) break;
+            }
+        }
+        Iterator<BlockPos> it = lights.iterator();
+        while (it.hasNext()) {
+            BlockPos bp = it.next();
+            if (!want.contains(bp)) { removeLight(lvl, bp); it.remove(); }
+        }
+        for (BlockPos bp : want) {
+            if (lights.contains(bp)) continue;
+            if (lvl.isInWorldBounds(bp) && lvl.hasChunkAt(bp) && lvl.getBlockState(bp).isAir()) {
+                lvl.setBlock(bp, Blocks.LIGHT.defaultBlockState(), 2);
+                lights.add(bp);
+            }
+        }
+    }
+
+    private static void removeLight(ServerLevel lvl, BlockPos bp) {
+        if (lvl.hasChunkAt(bp) && lvl.getBlockState(bp).is(Blocks.LIGHT))
+            lvl.setBlock(bp, Blocks.AIR.defaultBlockState(), 2);
+    }
+
+    public void clearLights(MinecraftServer server) {
+        ServerLevel lvl = server.getLevel(dim);
+        if (lvl != null) for (BlockPos bp : lights) removeLight(lvl, bp);
+        lights.clear();
+    }
+}

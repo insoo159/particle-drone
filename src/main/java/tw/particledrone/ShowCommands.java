@@ -1,0 +1,113 @@
+package tw.particledrone;
+
+import com.mojang.brigadier.arguments.FloatArgumentType;
+import com.mojang.brigadier.arguments.IntegerArgumentType;
+import com.mojang.brigadier.arguments.StringArgumentType;
+import com.mojang.brigadier.builder.LiteralArgumentBuilder;
+import com.mojang.brigadier.context.CommandContext;
+import com.mojang.brigadier.exceptions.CommandSyntaxException;
+import com.mojang.brigadier.exceptions.SimpleCommandExceptionType;
+import net.minecraft.commands.CommandSourceStack;
+import net.minecraft.commands.Commands;
+import net.minecraft.commands.arguments.coordinates.Vec3Argument;
+import net.minecraft.network.chat.Component;
+import net.minecraft.server.MinecraftServer;
+import net.minecraft.server.level.ServerPlayer;
+import net.minecraft.world.phys.Vec3;
+
+/** /drone show ... */
+public final class ShowCommands {
+    private ShowCommands() {}
+
+    private static Show show(CommandContext<CommandSourceStack> c) throws CommandSyntaxException {
+        Show s = Show.SHOWS.get(Show.keyFor(c.getSource()));
+        if (s == null)
+            throw new SimpleCommandExceptionType(Component.literal("還沒有表演，先用 /drone show start <數量>")).create();
+        return s;
+    }
+
+    private static int ok(CommandContext<CommandSourceStack> c, String msg) {
+        c.getSource().sendSuccess(() -> Component.literal(msg), false);
+        return 1;
+    }
+
+    private static int start(CommandContext<CommandSourceStack> c, int count, Vec3 pos) {
+        CommandSourceStack src = c.getSource();
+        ServerPlayer pl = src.getPlayer();
+        java.util.UUID key = Show.keyFor(src);
+        Show old = Show.SHOWS.remove(key);
+        if (old != null) old.clearLights(src.getServer());
+        Vec3 origin = pl != null ? pl.position() : src.getPosition();
+        double yaw = pl != null ? pl.getYRot() : src.getRotation().y;
+        Show.SHOWS.put(key, new Show(key, src.getLevel(), origin, yaw, count, pos));
+        return ok(c, "表演準備：" + count + " 台無人機（請在平地）。再用 shape / text / image / demo 設定圖案");
+    }
+
+    private static int demo(CommandContext<CommandSourceStack> c, String text) throws CommandSyntaxException {
+        show(c).startDemo(text);
+        return ok(c, "自動表演開始（每個隊形約 12 秒，循環播放）");
+    }
+
+    public static LiteralArgumentBuilder<CommandSourceStack> node() {
+        LiteralArgumentBuilder<CommandSourceStack> shape = Commands.literal("shape");
+        for (String name : Shapes.NAMES)
+            shape.then(Commands.literal(name).executes(c -> {
+                show(c).cmdShape(name);
+                return ok(c, "隊形：" + name);
+            }));
+
+        return Commands.literal("show")
+            .then(Commands.literal("start")
+                .then(Commands.argument("count", IntegerArgumentType.integer(4, 500))
+                    .executes(c -> start(c, IntegerArgumentType.getInteger(c, "count"), null))
+                    .then(Commands.argument("pos", Vec3Argument.vec3())
+                        .executes(c -> start(c, IntegerArgumentType.getInteger(c, "count"), Vec3Argument.getVec3(c, "pos"))))))
+            .then(shape)
+            .then(Commands.literal("text").then(Commands.argument("text", StringArgumentType.greedyString())
+                .executes(c -> {
+                    show(c).cmdText(StringArgumentType.getString(c, "text"));
+                    return ok(c, "文字隊形（建議 150 台以上、文字 4 字以內）");
+                })))
+            .then(Commands.literal("image").then(Commands.argument("source", StringArgumentType.greedyString())
+                .executes(c -> {
+                    Show s = show(c);
+                    String src = StringArgumentType.getString(c, "source").trim();
+                    MinecraftServer server = c.getSource().getServer();
+                    CommandSourceStack source = c.getSource();
+                    ok(c, "載入圖片中…");
+                    Bitmaps.loadImage(src, 128).whenComplete((bmp, err) -> server.execute(() -> {
+                        if (err != null) {
+                            Throwable t = err.getCause() != null ? err.getCause() : err;
+                            source.sendFailure(Component.literal("圖片載入失敗：" + t.getMessage()));
+                        } else {
+                            s.cmdBitmap(bmp);
+                            source.sendSuccess(() -> Component.literal("圖片隊形"), false);
+                        }
+                    }));
+                    return 1;
+                })))
+            .then(Commands.literal("demo")
+                .executes(c -> demo(c, null))
+                .then(Commands.argument("text", StringArgumentType.greedyString())
+                    .executes(c -> demo(c, StringArgumentType.getString(c, "text")))))
+            .then(Commands.literal("size").then(Commands.argument("radius", FloatArgumentType.floatArg(3f, 60f))
+                .executes(c -> {
+                    show(c).resize(FloatArgumentType.getFloat(c, "radius"));
+                    return ok(c, "隊形大小已設定");
+                })))
+            .then(Commands.literal("color").then(Commands.argument("hex", StringArgumentType.word())
+                .executes(c -> {
+                    try {
+                        show(c).textColor = Integer.parseInt(StringArgumentType.getString(c, "hex").replace("#", ""), 16) & 0xFFFFFF;
+                    } catch (NumberFormatException e) {
+                        c.getSource().sendFailure(Component.literal("請輸入 6 位 16 進位色碼，例如 FF8800"));
+                        return 0;
+                    }
+                    return ok(c, "文字顏色已設定（下次 text 生效）");
+                })))
+            .then(Commands.literal("stop").executes(c -> {
+                show(c).stop();
+                return ok(c, "表演結束，無人機降落");
+            }));
+    }
+}
