@@ -31,8 +31,9 @@ public final class Drone {
     Vec3 pos, target;
     Mode mode = Mode.FOLLOW;
     Bitmaps.Bitmap screen;
-    float pixel = 0.2f;          // 每個像素佔幾格（天空預設較大）
+    float pixel = 0.16f;          // 每個像素佔幾格（天空預設較大）
     int textColor = 0x55FFFF;
+    int resolution = 80;         // 圖片最長邊像素；文字字體 = resolution/4
     double bs = 2.5;             // 機身放大倍率
     Double fixedYaw = null;      // null = 螢幕面向主人
     boolean useLight = true;     // 夜間補光（放隱形光源方塊）
@@ -67,7 +68,7 @@ public final class Drone {
 
     public void copySettingsFrom(Drone o) {
         screen = o.screen; pixel = o.pixel; textColor = o.textColor;
-        fixedYaw = o.fixedYaw; useLight = o.useLight; bs = o.bs; strobe = o.strobe;
+        fixedYaw = o.fixedYaw; useLight = o.useLight; bs = o.bs; strobe = o.strobe; resolution = o.resolution;
     }
 
     public void goTo(ServerPlayer p, Vec3 where) {
@@ -245,7 +246,7 @@ public final class Drone {
     private void drawScreen(ServerLevel lvl, List<ServerPlayer> vs) {
         double rx = faceZ, rz = -faceX;              // 面向觀看者時的「右邊」
         double baseY = pos.y + 0.6 * bs;
-        float size = (float) Math.min(4.0, Math.max(0.3, pixel * 7.0));
+        float size = (float) Math.min(4.0, Math.max(0.3, pixel * 6.0));
         double reveal = (mode == Mode.HOVER) ? Math.min(1.0, hoverAge / 50.0) : 1.0; // 到位後由上往下展開
         int maxRow = (int) Math.ceil(screen.h() * reveal);
         for (Bitmaps.Px p : screen.px()) {
