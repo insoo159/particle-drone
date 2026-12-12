@@ -56,6 +56,9 @@ public final class Show {
     double faceX, faceZ;
     double size = 14;           // 隊形半徑（格）
     int textColor = 0xFFFFFF;
+    double fsize = 14;          // 目前這個隊形實際使用的半徑
+    double imageGap = 1.2;      // 圖片模式：相鄰兩台無人機的間距（格）
+    float ledOverride = 0;      // >0 時固定光點大小
 
     Phase phase = Phase.SPINUP;
     int phaseAge, age;
@@ -102,10 +105,12 @@ public final class Show {
 
     public void cmdShape(String name) { demo = false; setShape(name); }
     public void cmdText(String text) { demo = false; setBitmap(Bitmaps.fromText(text, textColor, 40)); }
-    public void cmdBitmap(Bitmaps.Bitmap bmp) { demo = false; setBitmap(bmp); }
+    public void cmdBitmap(Bitmaps.Bitmap bmp) { demo = false; setImage(bmp); }
+    public int count() { return units.size(); }
 
     public void resize(double s) {
         size = s;
+        fsize = s;
         if (phase == Phase.FLY) applyFormation(current, false);
     }
 
@@ -139,11 +144,21 @@ public final class Show {
     // ---------- 隊形 ----------
 
     private void setShape(String name) {
+        fsize = size;
         current = Shapes.byName(name, units.size());
         morph();
     }
 
+    /** 文字：像素太多時均勻取樣成 N 個點。 */
     private void setBitmap(Bitmaps.Bitmap bmp) {
+        fsize = size;
+        current = Shapes.fromBitmap(bmp, units.size());
+        morph();
+    }
+
+    /** 圖片：已經縮到剛好不超過 N 個像素，全部用上，排成整齊的點陣。 */
+    private void setImage(Bitmaps.Bitmap bmp) {
+        fsize = Math.max(bmp.w(), bmp.h()) * imageGap / 2.0;
         current = Shapes.fromBitmap(bmp, units.size());
         morph();
     }
@@ -169,6 +184,7 @@ public final class Show {
 
     /** 起飛前只設定「第一個隊形」，不播音效。 */
     private void runSceneQuiet(Scene s) {
+        fsize = size;
         if (s.kind().equals("text")) current = Shapes.fromBitmap(Bitmaps.fromText(s.arg(), textColor, 40), units.size());
         else current = Shapes.byName(s.kind(), units.size());
     }
@@ -183,7 +199,7 @@ public final class Show {
         record T(Vec3 p, int rgb, double u, double v) {}
         List<T> ts = new ArrayList<>();
         for (Shapes.Pt p : list) {
-            double u = p.u() * size, v = p.v() * size, w = p.w() * size;
+            double u = p.u() * fsize, v = p.v() * fsize, w = p.w() * fsize;
             ts.add(new T(new Vec3(center.x + rx * u + faceX * w, center.y + v, center.z + rz * u + faceZ * w),
                     p.rgb(), u, v));
         }
@@ -239,10 +255,10 @@ public final class Show {
                     runScene(demoList.get(demoIndex++ % demoList.size()));
                     sceneTimer = holdTicks();
                 }
-                moveAll(0.6 + size * 0.012);
+                moveAll(0.6 + ext() * 0.012);
             }
             case LAND -> {
-                moveAll(0.5 + size * 0.012);
+                moveAll(0.5 + ext() * 0.012);
                 if (allHome() || phaseAge > 900) { clearLights(server); return false; }
             }
         }
@@ -252,7 +268,9 @@ public final class Show {
         return true;
     }
 
-    private int holdTicks() { return (int) (HOLD + Math.max(0, size - 14) * 2); }
+    private double ext() { return Math.max(size, fsize); }
+
+    private int holdTicks() { return (int) (HOLD + Math.max(0, ext() - 14) * 2); }
 
     private void moveAll(double maxSpeed) {
         for (Unit u : units) {
@@ -299,8 +317,9 @@ public final class Show {
         if (vs.isEmpty()) return;
 
         int n = units.size();
-        int interval = Math.max(3, (int) Math.ceil(n / (double) PARTICLES_PER_TICK));  // 每台每幾 tick 畫一次
-        float ledSize = n > 1500 ? 1.0f : 1.5f;                                       // 小一點 = 壽命短 = 不超過客戶端粒子上限
+        int ppt = Math.max(PARTICLES_PER_TICK, n / 9);
+        int interval = Math.max(3, (int) Math.ceil(n / (double) ppt));  // 每台每幾 tick 畫一次
+        float ledSize = ledOverride > 0 ? ledOverride : (n > 1500 ? 1.0f : 1.5f);
         for (int i = age % interval; i < n; i += interval) {
             Unit u = units.get(i);
             double bob = (u.moving || phase == Phase.SPINUP) ? 0 : Math.sin(age * 0.1 + i) * 0.12;

@@ -65,12 +65,12 @@ public final class ShowCommands {
 
         return Commands.literal("show")
             .then(Commands.literal("start")
-                .then(Commands.argument("count", IntegerArgumentType.integer(4, 5000))
+                .then(Commands.argument("count", IntegerArgumentType.integer(4, 10000))
                     .executes(c -> start(c, IntegerArgumentType.getInteger(c, "count"), null))
                     .then(Commands.argument("pos", Vec3Argument.vec3())
                         .executes(c -> start(c, IntegerArgumentType.getInteger(c, "count"), Vec3Argument.getVec3(c, "pos"))))))
             .then(Commands.literal("go")
-                .then(Commands.argument("count", IntegerArgumentType.integer(4, 5000))
+                .then(Commands.argument("count", IntegerArgumentType.integer(4, 10000))
                     .executes(c -> go(c, IntegerArgumentType.getInteger(c, "count"), null))
                     .then(Commands.argument("text", StringArgumentType.greedyString())
                         .executes(c -> go(c, IntegerArgumentType.getInteger(c, "count"), StringArgumentType.getString(c, "text"))))))
@@ -87,7 +87,7 @@ public final class ShowCommands {
                     MinecraftServer server = c.getSource().getServer();
                     CommandSourceStack source = c.getSource();
                     ok(c, "載入圖片中…");
-                    Bitmaps.loadImage(src, 128).whenComplete((bmp, err) -> server.execute(() -> {
+                    Bitmaps.loadImageFit(src, s.count()).whenComplete((bmp, err) -> server.execute(() -> {
                         if (err != null) {
                             Throwable t = err.getCause() != null ? err.getCause() : err;
                             source.sendFailure(Component.literal("圖片載入失敗：" + t.getMessage()));
@@ -116,6 +116,16 @@ public final class ShowCommands {
                         return 0;
                     }
                     return ok(c, "文字顏色已設定（下次 text 生效）");
+                })))
+            .then(Commands.literal("gap").then(Commands.argument("blocks", FloatArgumentType.floatArg(0.4f, 6f))
+                .executes(c -> {
+                    show(c).imageGap = FloatArgumentType.getFloat(c, "blocks");
+                    return ok(c, "圖片模式的無人機間距已設定（下次 image 生效）");
+                })))
+            .then(Commands.literal("led").then(Commands.argument("size", FloatArgumentType.floatArg(0.5f, 4f))
+                .executes(c -> {
+                    show(c).ledOverride = FloatArgumentType.getFloat(c, "size");
+                    return ok(c, "光點大小已設定");
                 })))
             .then(Commands.literal("stop").executes(c -> {
                 show(c).stop();
