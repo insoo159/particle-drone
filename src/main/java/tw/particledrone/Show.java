@@ -66,6 +66,11 @@ public final class Show {
     int textColor = 0xFFFFFF;
     double fsize = 14;          // 目前這個隊形實際使用的半徑
     double imageGap = 1.2;      // 圖片模式：相鄰兩台無人機的間距（格）
+    Anim anim;                  // 動畫：每格只換各台無人機的顏色，位置不動
+    int animIdx, animTimer;
+    boolean animWait;           // 等隊形就位後才開始播放
+    Unit[] slot = new Unit[0];  // 第 i 個隊形點 ↔ 哪一台無人機
+    boolean trail;              // true = 用固定壽命的點（無殘影）
     float ledOverride = 0;      // >0 時固定光點大小
 
     Phase phase = Phase.SPINUP;
@@ -185,7 +190,44 @@ public final class Show {
 
     // ---------- 隊形 ----------
 
+    public void cmdAnim(Anim a) { demo = false; setAnim(a); }
+
+    /** 動畫：排成 w×h 的點陣（每格 1 台），就位後每格只換顏色。 */
+    private void setAnim(Anim a) {
+        anim = a;
+        animIdx = 0;
+        animTimer = 0;
+        animWait = true;
+        fsize = Math.max(a.w, a.h) * imageGap / 2.0;
+        current = Shapes.fromAnim(a);
+        morph();
+    }
+
+    private void tickAnim() {
+        if (animWait) {
+            if (age % 10 == 0) {
+                boolean settled = true;
+                for (Unit u : units) if (u.moving || u.wp != null || u.delay > 0) { settled = false; break; }
+                if (settled) { animWait = false; animTimer = 0; }
+            }
+            return;
+        }
+        if (++animTimer >= anim.step) {
+            animTimer = 0;
+            animIdx = (animIdx + 1) % anim.frames();
+            int[] f = anim.px[animIdx];
+            for (int i = 0; i < f.length && i < slot.length; i++) {
+                Unit u = slot[i];
+                if (u == null) continue;
+                int c = f[i] < 0 ? 0 : f[i];
+                u.rgb = c;
+                u.tgtRgb = c;
+            }
+        }
+    }
+
     private void setShape(String name) {
+        anim = null;
         fsize = size;
         current = Shapes.byName(name, units.size());
         morph();
@@ -193,6 +235,7 @@ public final class Show {
 
     /** 文字：像素太多時均勻取樣成 N 個點。 */
     private void setBitmap(Bitmaps.Bitmap bmp) {
+        anim = null;
         fsize = size;
         current = Shapes.fromBitmap(bmp, units.size());
         morph();
@@ -200,6 +243,7 @@ public final class Show {
 
     /** 圖片：已經縮到剛好不超過 N 個像素，全部用上，排成整齊的點陣。 */
     private void setImage(Bitmaps.Bitmap bmp) {
+        anim = null;
         fsize = Math.max(bmp.w(), bmp.h()) * imageGap / 2.0;
         current = Shapes.fromBitmap(bmp, units.size());
         morph();
@@ -226,6 +270,7 @@ public final class Show {
 
     /** 起飛前只設定「第一個隊形」，不播音效。 */
     private void runSceneQuiet(Scene s) {
+        anim = null;
         fsize = size;
         if (s.kind().equals("text")) current = Shapes.fromBitmap(Bitmaps.fromText(s.arg(), textColor, 40), units.size());
         else current = Shapes.byName(s.kind(), units.size());
@@ -238,12 +283,14 @@ public final class Show {
         while (list.size() > n) list.remove(list.size() - 1);
 
         double rx = faceZ, rz = -faceX;
-        record T(Vec3 p, int rgb, double u, double v) {}
+        record T(Vec3 p, int rgb, double u, double v, int idx) {}
         List<T> ts = new ArrayList<>();
-        for (Shapes.Pt p : list) {
+        slot = new Unit[n];
+        for (int pi = 0; pi < list.size(); pi++) {
+            Shapes.Pt p = list.get(pi);
             double u = p.u() * fsize, v = p.v() * fsize, w = p.w() * fsize;
             ts.add(new T(new Vec3(center.x + rx * u + faceX * w, center.y + v, center.z + rz * u + faceZ * w),
-                    p.rgb(), u, v));
+                    p.rgb(), u, v, pi));
         }
         ts.sort(Comparator.comparingDouble(T::u).thenComparingDouble(T::v));
 
@@ -254,6 +301,7 @@ public final class Show {
         for (int i = 0; i < n; i++) {
             Unit u = us.get(i);
             T t = ts.get(i);
+            slot[t.idx()] = u;
             u.tgt = t.p();
             u.tgtRgb = t.rgb();
             u.delay = rng.nextInt(fromGround ? 45 + units.size() / 50 : 20 + units.size() / 250);
@@ -298,6 +346,7 @@ public final class Show {
                     sceneTimer = holdTicks();
                 }
                 moveAll(0.6 + ext() * 0.012);
+                if (anim != null) tickAnim();
             }
             case LAND -> {
                 moveAll(0.5 + ext() * 0.012);
@@ -362,11 +411,14 @@ public final class Show {
         int ppt = Math.max(PARTICLES_PER_TICK, n / 9);
         int interval = Math.max(3, (int) Math.ceil(n / (double) ppt));  // 每台每幾 tick 畫一次
         float ledSize = ledOverride > 0 ? ledOverride : (n > 1500 ? 1.0f : 1.5f);
+        boolean useTrail = anim != null || trail;
         for (int i = age % interval; i < n; i += interval) {
             Unit u = units.get(i);
             double bob = (u.moving || phase == Phase.SPINUP) ? 0 : Math.sin(age * 0.1 + i) * 0.12;
             double x = u.pos.x, y = u.pos.y + bob, z = u.pos.z;
-            emit(lvl, vs, new DustParticleOptions(u.rgb, ledSize), x, y, z, 1, 0, 0, 0, 0);
+            if (anim != null && ((u.rgb >> 16 & 255) * 3 + (u.rgb >> 8 & 255) * 6 + (u.rgb & 255)) / 10 < 16)
+                continue;   // 動畫中太暗的點不畫
+            emit(lvl, vs, Fx.led(u.rgb, ledSize, useTrail, x, y, z, interval + 2), x, y, z, 1, 0, 0, 0, 0);
             if (u.wp != null && u.delay <= 0)   // 垂直升空時噴尾跡
                 emit(lvl, vs, ParticleTypes.END_ROD, x, y - 0.3, z, 0, 0, -1, 0, 0.25);
         }

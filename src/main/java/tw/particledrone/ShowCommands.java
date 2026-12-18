@@ -66,6 +66,23 @@ public final class ShowCommands {
                 count, pad.x, pad.y, pad.z, center.x, center.y, center.z, yaw));
     }
 
+    private static int playAnim(CommandContext<CommandSourceStack> c, Show s, String src) {
+        MinecraftServer server = c.getSource().getServer();
+        CommandSourceStack source = c.getSource();
+        ok(c, "載入動畫中…（影片需要 ffmpeg，可能要幾秒）");
+        Anim.load(src, 400, s.count()).whenComplete((a, err) -> server.execute(() -> {
+            if (err != null) {
+                Throwable t = err.getCause() != null ? err.getCause() : err;
+                source.sendFailure(Component.literal("動畫載入失敗：" + t.getMessage()));
+            } else {
+                s.cmdAnim(a);
+                source.sendSuccess(() -> Component.literal(String.format(
+                        "動畫隊形：%d×%d（%d 台），%d 格，約 %.1f fps（循環）", a.w, a.h, a.w * a.h, a.frames(), 20.0 / a.step)), false);
+            }
+        }));
+        return 1;
+    }
+
     private static int demo(CommandContext<CommandSourceStack> c, String text) throws CommandSyntaxException {
         show(c).startDemo(text);
         return ok(c, "自動表演開始（每個隊形約 12 秒，循環播放）");
@@ -124,6 +141,7 @@ public final class ShowCommands {
                 .executes(c -> {
                     Show s = show(c);
                     String src = StringArgumentType.getString(c, "source").trim();
+                    if (Anim.isAnimSource(src)) return playAnim(c, s, src);
                     MinecraftServer server = c.getSource().getServer();
                     CommandSourceStack source = c.getSource();
                     ok(c, "載入圖片中…");
@@ -166,6 +184,17 @@ public final class ShowCommands {
                 .executes(c -> {
                     show(c).ledOverride = FloatArgumentType.getFloat(c, "size");
                     return ok(c, "光點大小已設定");
+                })))
+            .then(Commands.literal("video").then(Commands.argument("source", StringArgumentType.greedyString())
+                .executes(c -> playAnim(c, show(c), StringArgumentType.getString(c, "source").trim()))))
+            .then(Commands.literal("particle")
+                .then(Commands.literal("dust").executes(c -> {
+                    show(c).trail = false;
+                    return ok(c, "光點：dust（大小可調，壽命隨機，會有殘影）");
+                }))
+                .then(Commands.literal("trail").executes(c -> {
+                    show(c).trail = true;
+                    return ok(c, "光點：trail（固定壽命、較大、無殘影；動畫自動使用）");
                 })))
             .then(Commands.literal("stop").executes(c -> {
                 show(c).stop();

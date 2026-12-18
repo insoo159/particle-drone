@@ -138,6 +138,19 @@ public final class Shapes {
         return l;
     }
 
+    /** 動畫第 0 格 → 全部像素（列優先），之後每格只換顏色。 */
+    public static List<Pt> fromAnim(Anim a) {
+        double norm = Math.max(a.w, a.h);
+        List<Pt> l = new ArrayList<>(a.w * a.h);
+        int[] f0 = a.px[0];
+        for (int y = 0; y < a.h; y++)
+            for (int x = 0; x < a.w; x++) {
+                int c = f0[y * a.w + x];
+                l.add(new Pt((x - a.w / 2.0) / norm * 2, (a.h / 2.0 - y) / norm * 2, 0, c < 0 ? 0 : c));
+            }
+        return l;
+    }
+
     /** 文字 / 圖片 → n 個點（均勻取樣，保留原本顏色）。 */
     public static List<Pt> fromBitmap(Bitmaps.Bitmap bmp, int n) {
         List<Bitmaps.Px> src = bmp.px();

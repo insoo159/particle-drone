@@ -33,6 +33,8 @@ public final class Drone {
     Bitmaps.Bitmap screen;
     float pixel = 0.16f;          // 每個像素佔幾格（天空預設較大）
     int textColor = 0x55FFFF;
+    Anim anim;                   // 動畫（GIF / 影片）；非 null 時優先於 screen
+    int animIdx;
     int resolution = 80;         // 圖片最長邊像素；文字字體 = resolution/4
     double bs = 2.5;             // 機身放大倍率
     Double fixedYaw = null;      // null = 螢幕面向主人
@@ -84,7 +86,7 @@ public final class Drone {
     }
 
     public void copySettingsFrom(Drone o) {
-        screen = o.screen; pixel = o.pixel; textColor = o.textColor;
+        screen = o.screen; anim = o.anim; pixel = o.pixel; textColor = o.textColor;
         fixedYaw = o.fixedYaw; useLight = o.useLight; bs = o.bs; strobe = o.strobe; resolution = o.resolution;
     }
 
@@ -147,12 +149,16 @@ public final class Drone {
             if (dt == 0 || dt == 6) strobe(lvl, viewers);
         }
 
-        boolean showScreen = screen != null && (mode == Mode.FOLLOW || mode == Mode.STAY || mode == Mode.HOVER);
+        boolean showScreen = (screen != null || anim != null) && (mode == Mode.FOLLOW || mode == Mode.STAY || mode == Mode.HOVER);
         if (age % 2 == 0) {
             drawBody(lvl, viewers);
             updateLights(lvl, showScreen);
         }
-        if (showScreen && age % SCREEN_REFRESH == 0) drawScreen(lvl, viewers);
+        if (showScreen && anim != null) {
+            if (age % anim.step == 0) drawAnim(lvl, viewers);
+        } else if (showScreen && age % SCREEN_REFRESH == 0) {
+            drawScreen(lvl, viewers);
+        }
     }
 
     // ---------- 飛行 ----------
@@ -266,6 +272,29 @@ public final class Drone {
         emit(lvl, vs, ParticleTypes.END_ROD, pos.x, pos.y + 0.2 * bs, pos.z, 6, 0.4, 0.4, 0.4, 0.03);
     }
 
+    private int dispW() { return anim != null ? anim.w : screen.w(); }
+    private int dispH() { return anim != null ? anim.h : screen.h(); }
+    private double dispPixel() { return anim != null ? Math.max(pixel, 0.4f) : pixel; }
+
+    /** 動畫：每格用「固定壽命」的點，換格時舊的剛好消失，不會有殘影。 */
+    private void drawAnim(ServerLevel lvl, List<ServerPlayer> vs) {
+        double rx = faceZ, rz = -faceX;
+        double ps = dispPixel();
+        double baseY = pos.y + 0.6 * bs;
+        int[] f = anim.px[animIdx];
+        animIdx = (animIdx + 1) % anim.frames();
+        for (int y = 0; y < anim.h; y++) {
+            for (int x = 0; x < anim.w; x++) {
+                int c = f[y * anim.w + x];
+                if (c < 0) continue;
+                if (((c >> 16 & 255) * 3 + (c >> 8 & 255) * 6 + (c & 255)) / 10 < 16) continue;   // 太暗的不畫
+                double u = (x - anim.w / 2.0) * ps, v = (anim.h - y) * ps;
+                double px = pos.x + rx * u, py = baseY + v, pz = pos.z + rz * u;
+                emit(lvl, vs, Fx.led(c, 1f, true, px, py, pz, anim.step + 1), px, py, pz, 1, 0, 0, 0, 0);
+            }
+        }
+    }
+
     private void drawScreen(ServerLevel lvl, List<ServerPlayer> vs) {
         double rx = faceZ, rz = -faceX;              // 面向觀看者時的「右邊」
         double baseY = pos.y + 0.6 * bs;
@@ -291,8 +320,8 @@ public final class Drone {
         if (useLight) {
             want.add(BlockPos.containing(pos.x, pos.y + 0.3 * bs, pos.z));
             if (screenVisible) {
-                double cy = pos.y + 0.6 * bs + screen.h() * pixel / 2;
-                double hw = screen.w() * pixel / 2 * 0.7;
+                double cy = pos.y + 0.6 * bs + dispH() * dispPixel() / 2;
+                double hw = dispW() * dispPixel() / 2 * 0.7;
                 double rx = faceZ, rz = -faceX;
                 want.add(BlockPos.containing(pos.x, cy, pos.z));
                 want.add(BlockPos.containing(pos.x + rx * hw, cy, pos.z + rz * hw));

@@ -29,13 +29,15 @@ import java.util.*;
 public class ParticleDroneMod implements ModInitializer {
     public static final Map<UUID, Drone> DRONES = new HashMap<>();
     public static Path IMAGE_DIR;
+    public static Path VIDEO_DIR;
 
     static { System.setProperty("java.awt.headless", "true"); }
 
     @Override
     public void onInitialize() {
         IMAGE_DIR = FabricLoader.getInstance().getConfigDir().resolve("particledrone/images");
-        try { Files.createDirectories(IMAGE_DIR); } catch (Exception ignored) {}
+        VIDEO_DIR = IMAGE_DIR.getParent().resolve("videos");
+        try { Files.createDirectories(IMAGE_DIR); Files.createDirectories(VIDEO_DIR); } catch (Exception ignored) {}
 
         ServerTickEvents.END_SERVER_TICK.register(server -> {
             DRONES.values().forEach(d -> d.tick(server));
@@ -123,6 +125,7 @@ public class ParticleDroneMod implements ModInitializer {
                 .then(Commands.literal("write").then(Commands.argument("text", StringArgumentType.greedyString())
                     .executes(c -> {
                         Drone d = drone(c);
+                        d.anim = null;
                         d.screen = Bitmaps.fromText(StringArgumentType.getString(c, "text"), d.textColor, Math.max(12, Math.min(40, d.resolution / 4)));
                         return ok(c, "已寫字（" + d.screen.px().size() + " 顆粒子）。用 | 可換行");
                     })))
@@ -141,6 +144,7 @@ public class ParticleDroneMod implements ModInitializer {
                     .executes(c -> {
                         Drone d = drone(c);
                         String src = StringArgumentType.getString(c, "source").trim();
+                        if (Anim.isAnimSource(src)) return playAnim(c, d, src);
                         MinecraftServer server = c.getSource().getServer();
                         CommandSourceStack source = c.getSource();
                         ok(c, "載入圖片中…");
@@ -149,12 +153,15 @@ public class ParticleDroneMod implements ModInitializer {
                                 Throwable t = err.getCause() != null ? err.getCause() : err;
                                 source.sendFailure(Component.literal("圖片載入失敗：" + t.getMessage()));
                             } else {
+                                d.anim = null;
                                 d.screen = bmp;
                                 source.sendSuccess(() -> Component.literal("顯示圖片（" + bmp.px().size() + " 顆粒子）"), false);
                             }
                         }));
                         return 1;
                     })))
+                .then(Commands.literal("video").then(Commands.argument("source", StringArgumentType.greedyString())
+                    .executes(c -> playAnim(c, drone(c), StringArgumentType.getString(c, "source").trim()))))
                 .then(Commands.literal("resolution").then(Commands.argument("px", IntegerArgumentType.integer(24, 128))
                     .executes(c -> {
                         drone(c).resolution = IntegerArgumentType.getInteger(c, "px");
@@ -166,12 +173,35 @@ public class ParticleDroneMod implements ModInitializer {
                         return ok(c, "像素間距已設定");
                     })))
                 .then(Commands.literal("clear").executes(c -> {
-                    drone(c).screen = null;
+                    Drone d = drone(c);
+                    d.screen = null;
+                    d.anim = null;
                     return ok(c, "螢幕已清除");
                 }))
             ));
     }
 
+
+    /** GIF / 影片（mp4 等需要 ffmpeg）→ 單台無人機螢幕上循環播放。 */
+    private static int playAnim(CommandContext<CommandSourceStack> c, Drone d, String src) {
+        MinecraftServer server = c.getSource().getServer();
+        CommandSourceStack source = c.getSource();
+        ok(c, "載入動畫中…（影片需要 ffmpeg，可能要幾秒）");
+        int dim = Math.max(24, Math.min(64, (int) (d.resolution * 0.6)));
+        Anim.load(src, dim, 0).whenComplete((a, err) -> server.execute(() -> {
+            if (err != null) {
+                Throwable t = err.getCause() != null ? err.getCause() : err;
+                source.sendFailure(Component.literal("動畫載入失敗：" + t.getMessage()));
+            } else {
+                d.anim = a;
+                d.animIdx = 0;
+                d.screen = null;
+                source.sendSuccess(() -> Component.literal(String.format(
+                        "播放動畫：%d×%d，%d 格，約 %.1f fps（循環）", a.w, a.h, a.frames(), 20.0 / a.step)), false);
+            }
+        }));
+        return 1;
+    }
 
     private static LiteralArgumentBuilder<CommandSourceStack> atNode() {
         return Commands.literal("at")
