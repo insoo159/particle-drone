@@ -274,7 +274,9 @@ public final class Drone {
 
     private int dispW() { return anim != null ? anim.w : screen.w(); }
     private int dispH() { return anim != null ? anim.h : screen.h(); }
-    private double dispPixel() { return anim != null ? Math.max(pixel, 0.4f) : pixel; }
+    /** 動畫的點固定約 0.26 格，所以 scale 乘 2.5 當間距（預設 0.16 → 0.4，與以前相同）；scale 改了立刻生效。 */
+    private double dispPixel() { return anim != null ? pixel * ANIM_SCALE : pixel; }
+    private static final double ANIM_SCALE = 2.5;
 
     /** 動畫：每格用「固定壽命」的點，換格時舊的剛好消失，不會有殘影。 */
     private void drawAnim(ServerLevel lvl, List<ServerPlayer> vs) {
