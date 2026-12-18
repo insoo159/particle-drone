@@ -45,6 +45,19 @@ public final class Anim {
 
     public int frames() { return px.length; }
 
+    /** 這個顏色要不要畫（太暗＝背景，不畫）。 */
+    public static boolean visible(int c) {
+        if (c < 0) return false;
+        return ((c >> 16 & 255) * 3 + (c >> 8 & 255) * 6 + (c & 255)) / 10 >= 10;
+    }
+
+    /** 所有影格中「會被畫出來」的像素比例（0~100），用來提示畫面是不是太暗。 */
+    public double litPercent() {
+        long lit = 0, tot = 0;
+        for (int[] f : px) for (int c : f) { tot++; if (visible(c)) lit++; }
+        return tot == 0 ? 0 : 100.0 * lit / tot;
+    }
+
     public static boolean isAnimSource(String src) {
         String s = src.toLowerCase(Locale.ROOT);
         int q = s.indexOf('?');
@@ -72,11 +85,39 @@ public final class Anim {
                 int[] d = fitDims(f0.getWidth(), f0.getHeight(), maxDim, maxPixels);
                 int[][] px = new int[frames.size()][];
                 for (int i = 0; i < px.length; i++) px[i] = toRgb(scaleExact(frames.get(i), d[0], d[1]));
+                autoLevel(px);
                 return new Anim(d[0], d[1], STEP, px);
             } catch (Exception e) {
                 throw new CompletionException(e);
             }
         });
+    }
+
+    // ---------- 自動提亮 ----------
+
+    /** 粒子在遊戲裡看起來比螢幕暗很多；整體偏暗的影片把亮度拉高（最多 4 倍），讓畫面看得見。 */
+    private static void autoLevel(int[][] px) {
+        int[] hist = new int[256];
+        long total = 0;
+        for (int[] f : px) for (int c : f) {
+            if (c < 0) continue;
+            int m = Math.max(c >> 16 & 255, Math.max(c >> 8 & 255, c & 255));
+            hist[m]++; total++;
+        }
+        if (total == 0) return;
+        long acc = 0; int peak = 255;
+        for (int i = 0; i < 256; i++) { acc += hist[i]; if (acc >= total * 0.99) { peak = i; break; } }
+        if (peak >= 200) return;
+        double gain = Math.min(4.0, 230.0 / Math.max(peak, 1));
+        for (int[] f : px)
+            for (int i = 0; i < f.length; i++) {
+                int c = f[i];
+                if (c < 0) continue;
+                int r = Math.min(255, (int) ((c >> 16 & 255) * gain));
+                int g = Math.min(255, (int) ((c >> 8 & 255) * gain));
+                int b = Math.min(255, (int) ((c & 255) * gain));
+                f[i] = (r << 16) | (g << 8) | b;
+            }
     }
 
     // ---------- 尺寸 ----------
@@ -232,12 +273,41 @@ public final class Anim {
 
     // ---------- 影片（ffmpeg）----------
 
+    private static boolean works(String exe) {
+        try {
+            Process p = new ProcessBuilder(exe, "-version").redirectErrorStream(true)
+                    .redirectOutput(ProcessBuilder.Redirect.DISCARD).start();
+            if (!p.waitFor(10, TimeUnit.SECONDS)) { p.destroyForcibly(); return false; }
+            return p.exitValue() == 0;
+        } catch (Exception e) {
+            return false;
+        }
+    }
+
+    /** 先看 ffmpeg.txt，再試 PATH，最後試常見安裝位置（winget / scoop / choco / homebrew / apt）。 */
     private static String ffmpegPath() {
         try {
             Path f = ParticleDroneMod.IMAGE_DIR.getParent().resolve("ffmpeg.txt");
             if (Files.isRegularFile(f))
-                for (String line : Files.readAllLines(f)) if (!line.isBlank()) return line.trim();
+                for (String line : Files.readAllLines(f)) {
+                    String t = line.trim();
+                    if (t.startsWith("\uFEFF")) t = t.substring(1).trim();
+                    if (t.length() >= 2 && t.startsWith("\"") && t.endsWith("\"")) t = t.substring(1, t.length() - 1);
+                    if (!t.isEmpty()) return t;
+                }
         } catch (Exception ignored) {}
+        if (works("ffmpeg")) return "ffmpeg";
+        List<String> guesses = new ArrayList<>();
+        String local = System.getenv("LOCALAPPDATA"), home = System.getProperty("user.home");
+        if (local != null) guesses.add(local + "\\Microsoft\\WinGet\\Links\\ffmpeg.exe");
+        if (home != null) {
+            guesses.add(home + "\\scoop\\shims\\ffmpeg.exe");
+            guesses.add(home + "/.local/bin/ffmpeg");
+        }
+        guesses.addAll(List.of("C:\\ffmpeg\\bin\\ffmpeg.exe", "C:\\ProgramData\\chocolatey\\bin\\ffmpeg.exe",
+                "C:\\Program Files\\ffmpeg\\bin\\ffmpeg.exe", "/opt/homebrew/bin/ffmpeg",
+                "/usr/local/bin/ffmpeg", "/usr/bin/ffmpeg", "/snap/bin/ffmpeg"));
+        for (String g : guesses) if (Files.isRegularFile(Path.of(g)) && works(g)) return g;
         return "ffmpeg";
     }
 
@@ -246,7 +316,7 @@ public final class Anim {
         String input = url ? src : resolveLocal(src).toString();
         Path tmp = Files.createTempDirectory("particledrone");
         try {
-            List<String> cmd = new ArrayList<>(List.of(ffmpegPath(), "-v", "error", "-y"));
+            List<String> cmd = new ArrayList<>(List.of(ffmpegPath(), "-nostdin", "-v", "error", "-y"));
             if (url) cmd.addAll(List.of("-protocol_whitelist", "http,https,tcp,tls,crypto"));
             cmd.addAll(List.of("-i", input, "-t", String.valueOf(MAX_SECONDS),
                     "-vf", "fps=" + fps + ",scale=320:320:force_original_aspect_ratio=decrease",

@@ -198,7 +198,7 @@ public final class Show {
         animIdx = 0;
         animTimer = 0;
         animWait = true;
-        fsize = Math.max(a.w, a.h) * imageGap / 2.0;
+        fsize = Math.max(a.w, a.h) * Math.min(imageGap, 0.6) / 2.0;   // 動畫的點固定大小，間距縮小才看得到畫面
         current = Shapes.fromAnim(a);
         morph();
     }
@@ -409,6 +409,7 @@ public final class Show {
 
         int n = units.size();
         int ppt = Math.max(PARTICLES_PER_TICK, n / 9);
+        if (anim != null) ppt = Math.max(ppt, Math.min(n / anim.step, 1500));   // 動畫要跟上換格速度
         int interval = Math.max(3, (int) Math.ceil(n / (double) ppt));  // 每台每幾 tick 畫一次
         float ledSize = ledOverride > 0 ? ledOverride : (n > 1500 ? 1.0f : 1.5f);
         boolean useTrail = anim != null || trail;
@@ -416,7 +417,7 @@ public final class Show {
             Unit u = units.get(i);
             double bob = (u.moving || phase == Phase.SPINUP) ? 0 : Math.sin(age * 0.1 + i) * 0.12;
             double x = u.pos.x, y = u.pos.y + bob, z = u.pos.z;
-            if (anim != null && ((u.rgb >> 16 & 255) * 3 + (u.rgb >> 8 & 255) * 6 + (u.rgb & 255)) / 10 < 16)
+            if (anim != null && !Anim.visible(u.rgb))
                 continue;   // 動畫中太暗的點不畫
             emit(lvl, vs, Fx.led(u.rgb, ledSize, useTrail, x, y, z, interval + 2), x, y, z, 1, 0, 0, 0, 0);
             if (u.wp != null && u.delay <= 0)   // 垂直升空時噴尾跡

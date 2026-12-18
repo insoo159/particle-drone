@@ -286,8 +286,7 @@ public final class Drone {
         for (int y = 0; y < anim.h; y++) {
             for (int x = 0; x < anim.w; x++) {
                 int c = f[y * anim.w + x];
-                if (c < 0) continue;
-                if (((c >> 16 & 255) * 3 + (c >> 8 & 255) * 6 + (c & 255)) / 10 < 16) continue;   // 太暗的不畫
+                if (!Anim.visible(c)) continue;   // 太暗的不畫
                 double u = (x - anim.w / 2.0) * ps, v = (anim.h - y) * ps;
                 double px = pos.x + rx * u, py = baseY + v, pz = pos.z + rz * u;
                 emit(lvl, vs, Fx.led(c, 1f, true, px, py, pz, anim.step + 1), px, py, pz, 1, 0, 0, 0, 0);

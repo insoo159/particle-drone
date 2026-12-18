@@ -198,6 +198,8 @@ public class ParticleDroneMod implements ModInitializer {
                 d.screen = null;
                 source.sendSuccess(() -> Component.literal(String.format(
                         "播放動畫：%d×%d，%d 格，約 %.1f fps（循環）", a.w, a.h, a.frames(), 20.0 / a.step)), false);
+                if (a.litPercent() < 8)
+                    source.sendSuccess(() -> Component.literal("提醒：畫面太暗，只有約 " + Math.round(a.litPercent()) + "% 的點會亮，請換亮一點、對比強的片段"), false);
             }
         }));
         return 1;
