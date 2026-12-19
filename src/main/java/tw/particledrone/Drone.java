@@ -35,6 +35,10 @@ public final class Drone {
     int textColor = 0x55FFFF;
     Anim anim;                   // 動畫（GIF / 影片）；非 null 時優先於 screen
     int animIdx;
+    int animDensity = 1;         // 動畫每個像素送幾顆粒子（/drone density，>1 會在格內隨機散開補滿空隙）
+    int animPixels = 0;          // >0＝直接指定動畫總像素數（/drone animpixels），0＝用 animDim
+    int animDim = 48;            // 動畫最長邊的粒子數（/drone animsize）
+    String animSrc;              // 最近一次載入的動畫來源（改 animsize 時自動重載）
     int resolution = 80;         // 圖片最長邊像素；文字字體 = resolution/4
     double bs = 2.5;             // 機身放大倍率
     Double fixedYaw = null;      // null = 螢幕面向主人
@@ -87,7 +91,7 @@ public final class Drone {
 
     public void copySettingsFrom(Drone o) {
         screen = o.screen; anim = o.anim; pixel = o.pixel; textColor = o.textColor;
-        fixedYaw = o.fixedYaw; useLight = o.useLight; bs = o.bs; strobe = o.strobe; resolution = o.resolution;
+        fixedYaw = o.fixedYaw; useLight = o.useLight; bs = o.bs; strobe = o.strobe; resolution = o.resolution; animDim = o.animDim; animPixels = o.animPixels; animDensity = o.animDensity; animSrc = o.animSrc;
     }
 
     public void goTo(ServerPlayer p, Vec3 where) {
@@ -290,8 +294,16 @@ public final class Drone {
                 int c = f[y * anim.w + x];
                 if (!Anim.visible(c)) continue;   // 太暗的不畫
                 double u = (x - anim.w / 2.0) * ps, v = (anim.h - y) * ps;
-                double px = pos.x + rx * u, py = baseY + v, pz = pos.z + rz * u;
-                emit(lvl, vs, Fx.led(c, 1f, true, px, py, pz, anim.step + 1), px, py, pz, 1, 0, 0, 0, 0);
+                double cx = pos.x + rx * u, cy = baseY + v, cz = pos.z + rz * u;
+                for (int k = 0; k < animDensity; k++) {
+                    double px = cx, py = cy, pz = cz;
+                    if (k > 0) {   // 第 2 顆起在這一格內隨機散開
+                        var rnd = java.util.concurrent.ThreadLocalRandom.current();
+                        double ju = (rnd.nextDouble() - 0.5) * ps, jv = (rnd.nextDouble() - 0.5) * ps;
+                        px += rx * ju; py += jv; pz += rz * ju;
+                    }
+                    emit(lvl, vs, Fx.led(c, 1f, true, px, py, pz, anim.step + 1), px, py, pz, 1, 0, 0, 0, 0);
+                }
             }
         }
     }

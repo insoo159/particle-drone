@@ -167,6 +167,27 @@ public class ParticleDroneMod implements ModInitializer {
                         drone(c).resolution = IntegerArgumentType.getInteger(c, "px");
                         return ok(c, "解析度已設定，重新執行 write / image 後生效（畫面會變大，可用 scale 調小間距）");
                     })))
+                .then(Commands.literal("animsize").then(Commands.argument("px", IntegerArgumentType.integer(16, 300))
+                    .executes(c -> {
+                        Drone d = drone(c);
+                        d.animDim = IntegerArgumentType.getInteger(c, "px");
+                        d.animPixels = 0;
+                        if (d.animSrc != null) return playAnim(c, d, d.animSrc);
+                        return ok(c, "動畫粒子數已設定（最長邊 " + d.animDim + " 顆），下次載入 GIF / 影片時生效");
+                    })))
+                .then(Commands.literal("animpixels").then(Commands.argument("n", IntegerArgumentType.integer(100, 40000))
+                    .executes(c -> {
+                        Drone d = drone(c);
+                        d.animPixels = IntegerArgumentType.getInteger(c, "n");
+                        if (d.animSrc != null) return playAnim(c, d, d.animSrc);
+                        return ok(c, "動畫總像素數已設定為 " + d.animPixels + "，下次載入 GIF / 影片時生效");
+                    })))
+                .then(Commands.literal("density").then(Commands.argument("n", IntegerArgumentType.integer(1, 8))
+                    .executes(c -> {
+                        drone(c).animDensity = IntegerArgumentType.getInteger(c, "n");
+                        return ok(c, "動畫粒子密度：每個像素 " + drone(c).animDensity + " 顆（立刻生效；越大越吃效能）");
+                    })))
+                .then(Commands.literal("ffmpeg").executes(c -> ok(c, "ffmpeg：" + Anim.ffmpegInfo())))
                 .then(Commands.literal("scale").then(Commands.argument("size", FloatArgumentType.floatArg(0.02f, 1.0f))
                     .executes(c -> {
                         drone(c).pixel = FloatArgumentType.getFloat(c, "size");
@@ -187,8 +208,8 @@ public class ParticleDroneMod implements ModInitializer {
         MinecraftServer server = c.getSource().getServer();
         CommandSourceStack source = c.getSource();
         ok(c, "載入動畫中…（影片需要 ffmpeg，可能要幾秒）");
-        int dim = Math.max(24, Math.min(64, (int) (d.resolution * 0.6)));
-        Anim.load(src, dim, 0).whenComplete((a, err) -> server.execute(() -> {
+        d.animSrc = src;
+        (d.animPixels > 0 ? Anim.load(src, 320, d.animPixels) : Anim.load(src, d.animDim, 0)).whenComplete((a, err) -> server.execute(() -> {
             if (err != null) {
                 Throwable t = err.getCause() != null ? err.getCause() : err;
                 source.sendFailure(Component.literal("動畫載入失敗：" + t.getMessage()));
@@ -198,6 +219,9 @@ public class ParticleDroneMod implements ModInitializer {
                 d.screen = null;
                 source.sendSuccess(() -> Component.literal(String.format(
                         "播放動畫：%d×%d，%d 格，約 %.1f fps（循環）", a.w, a.h, a.frames(), 20.0 / a.step)), false);
+                long total = (long) a.w * a.h * d.animDensity;
+                if (total > 12000)
+                    source.sendSuccess(() -> Component.literal("提醒：同時約 " + total + " 顆粒子，超過遊戲用戶端能同時顯示的上限（約 1.6 萬），畫面可能缺點或閃爍"), false);
                 if (a.litPercent() < 8)
                     source.sendSuccess(() -> Component.literal("提醒：畫面太暗，只有約 " + Math.round(a.litPercent()) + "% 的點會亮，請換亮一點、對比強的片段"), false);
             }

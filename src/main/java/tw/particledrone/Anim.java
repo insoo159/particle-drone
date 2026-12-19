@@ -284,6 +284,19 @@ public final class Anim {
         }
     }
 
+    /** 診斷用：回傳實際使用的 ffmpeg 路徑與版本。 */
+    public static String ffmpegInfo() {
+        String exe = ffmpegPath();
+        try {
+            Process p = new ProcessBuilder(exe, "-version").redirectErrorStream(true).start();
+            String first = new String(p.getInputStream().readAllBytes(), java.nio.charset.StandardCharsets.UTF_8).split("\\R")[0];
+            p.waitFor(10, TimeUnit.SECONDS);
+            return exe + " → " + first;
+        } catch (Exception e) {
+            return "找不到可用的 ffmpeg（試過：" + exe + "）";
+        }
+    }
+
     /** 先看 ffmpeg.txt，再試 PATH，最後試常見安裝位置（winget / scoop / choco / homebrew / apt）。 */
     private static String ffmpegPath() {
         try {
